@@ -43,7 +43,7 @@
     <a href="{{ url_for('user_profile') }}" class="mobile-drawer-link {{ 'active' if active_page == 'profile' else '' }}">
       <span>▸ My Profile</span>
     </a>
-    <a href="/p/{{ user_name.lower().replace(' ', '') if user_name else 'profile' }}" target="_blank" class="mobile-drawer-link">
+    <a href="/p/{{ portfolio_slug or current_portfolio_slug or (user_name.lower().replace(' ', '') if user_name else 'profile') }}" target="_blank" class="mobile-drawer-link">
       <span>▸ Public Portfolio ↗</span>
     </a>
   </nav>
@@ -126,7 +126,7 @@
       <span class="link-text">My Profile</span>
     </a>
 
-    <a href="/p/{{ user_name.lower().replace(' ', '') if user_name else 'profile' }}" target="_blank" class="sidebar-link" title="Public Portfolio (Shareable)">
+    <a href="/p/{{ portfolio_slug or current_portfolio_slug or (user_name.lower().replace(' ', '') if user_name else 'profile') }}" target="_blank" class="sidebar-link" title="Public Portfolio (Shareable)">
       <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="12" r="10"></circle>
         <line x1="2" y1="12" x2="22" y2="12"></line>

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=9">
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
     body {
@@ -26,10 +26,110 @@
       position: sticky;
       top: 0;
       z-index: 100;
-      padding: 14px 28px;
+      padding: 12px 24px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .public-main-wrap {
+      max-width: 1200px;
+      margin: 28px auto;
+      padding: 0 20px;
+      box-sizing: border-box;
+    }
+    .public-hero-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      gap: 20px;
+    }
+    .public-user-block {
+      display: flex;
+      gap: 20px;
+      align-items: flex-start;
+      flex: 1;
+      min-width: 0;
+    }
+    .public-stats-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(98px, auto));
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .public-stat-pill {
+      background: rgba(18, 19, 14, 0.8);
+      border: 1px solid rgba(216, 207, 188, 0.2);
+      padding: 14px 18px;
+      border-radius: 14px;
+      text-align: center;
+      min-width: 0;
+    }
+    @media (max-width: 768px) {
+      .public-nav {
+        padding: 10px 14px;
+      }
+      .public-nav-pill {
+        display: none;
+      }
+      .public-nav-actions {
+        gap: 6px !important;
+      }
+      .public-nav-actions a,
+      .public-nav-actions button {
+        padding: 7px 11px !important;
+        font-size: 11.5px !important;
+        min-height: 38px !important;
+      }
+      .public-main-wrap {
+        margin: 16px auto;
+        padding: 0 12px;
+      }
+      .public-hero-card {
+        padding: 18px 14px;
+        border-radius: 16px;
+        margin-bottom: 16px;
+      }
+      .public-user-block {
+        gap: 12px;
+      }
+      .avatar-large {
+        width: 56px !important;
+        height: 56px !important;
+        font-size: 24px !important;
+        border-radius: 14px !important;
+      }
+      .public-hero-name {
+        font-size: 22px !important;
+      }
+      .public-stats-grid {
+        width: 100%;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .public-stat-pill {
+        padding: 10px 6px;
+        border-radius: 12px;
+      }
+      .public-stat-num {
+        font-size: 18px !important;
+      }
+      .toast-notice {
+        left: 12px;
+        right: 12px;
+        bottom: 16px;
+        text-align: center;
+      }
+    }
+    @media (max-width: 360px) {
+      .public-user-block {
+        flex-direction: column;
+      }
+      .public-stats-grid {
+        grid-template-columns: 1fr;
+      }
     }
     .public-logo {
       display: flex;
@@ -102,9 +202,9 @@
     <a href="/" class="public-logo">
       <div class="public-logo-icon">◆</div>
       <span>SkillStack</span>
-      <span style="font-size: 11px; background: rgba(216, 207, 188, 0.15); border: 1px solid rgba(216, 207, 188, 0.3); padding: 2px 8px; border-radius: 12px; font-weight: 600; color: #D8CFBC;">Public Portfolio</span>
+      <span class="public-nav-pill" style="font-size: 11px; background: rgba(216, 207, 188, 0.15); border: 1px solid rgba(216, 207, 188, 0.3); padding: 2px 8px; border-radius: 12px; font-weight: 600; color: #D8CFBC;">Public Portfolio</span>
     </a>
-    <div style="display:flex; gap: 10px; align-items:center;">
+    <div class="public-nav-actions" style="display:flex; gap: 10px; align-items:center; flex-wrap:wrap;">
       <button onclick="copyPortfolioLink()" class="btn-primary" style="padding: 8px 16px; font-size: 12.5px; border-radius: 10px; cursor: pointer;">
         Share Portfolio ↗
       </button>
@@ -116,22 +216,22 @@
     </div>
   </nav>
 
-  <div style="max-width: 1200px; margin: 32px auto; padding: 0 20px;">
+  <div class="public-main-wrap">
 
     <!-- Developer Hero Header -->
     <div class="public-hero-card">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:20px;">
+      <div class="public-hero-row">
         
-        <div style="display:flex; gap: 20px; align-items:flex-start;">
-          <div style="position:relative;">
+        <div class="public-user-block">
+          <div style="position:relative; flex-shrink:0;">
             <div class="avatar-large" style="width: 80px; height: 80px; font-size: 36px; border-color: rgba(216, 207, 188, 0.5); box-shadow: 0 0 20px rgba(216, 207, 188, 0.15);">
               {{ profile_user.name[0] | upper }}
             </div>
             <span style="position:absolute; bottom:2px; right:2px; width:16px; height:16px; background:#39d353; border:3px solid #141510; border-radius:50%;" title="Online & Active"></span>
           </div>
-          <div>
+          <div style="min-width:0; flex:1;">
             <div style="display:flex; align-items:center; gap:10px; margin-bottom: 4px; flex-wrap:wrap;">
-              <h1 style="font-family: 'Outfit', sans-serif; font-size: 28px; font-weight: 800; margin:0; color:#D8CFBC;">
+              <h1 class="public-hero-name" style="font-family: 'Outfit', sans-serif; font-size: 28px; font-weight: 800; margin:0; color:#D8CFBC; word-break:break-word;">
                 {{ profile_user.name }}
               </h1>
               <span style="background: rgba(57, 211, 83, 0.15); color: #39d353; border: 1px solid rgba(57, 211, 83, 0.3); padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 700;">Verified Coder ✓</span>
@@ -173,19 +273,18 @@
         </div>
 
         <!-- Quick Summary Stats Grid -->
-        <div style="display:flex; gap: 14px;">
-          <div style="background: rgba(18, 19, 14, 0.8); border: 1px solid rgba(216, 207, 188, 0.2); padding: 14px 20px; border-radius: 14px; text-align: center; min-width: 105px;">
+        <div class="public-stats-grid">
+          <div class="public-stat-pill">
             <div style="font-size: 11px; color: var(--muted); margin-bottom: 4px;">Unified Score</div>
-            <div style="font-size: 22px; font-weight: 800; color: #D8CFBC; font-family: 'Outfit', sans-serif;">{{ stats.unified_score }}</div>
+            <div class="public-stat-num" style="font-size: 22px; font-weight: 800; color: #D8CFBC; font-family: 'Outfit', sans-serif;">{{ stats.unified_score }}</div>
           </div>
-          <div style="background: rgba(18, 19, 14, 0.8); border: 1px solid rgba(216, 207, 188, 0.2); padding: 14px 20px; border-radius: 14px; text-align: center; min-width: 105px;">
+          <div class="public-stat-pill">
             <div style="font-size: 11px; color: var(--muted); margin-bottom: 4px;">Active Streak</div>
-            <div style="font-size: 22px; font-weight: 800; color: #39d353; font-family: 'Outfit', sans-serif;">{{ stats.streak_days }} Days</div>
+            <div class="public-stat-num" style="font-size: 22px; font-weight: 800; color: #39d353; font-family: 'Outfit', sans-serif;">{{ stats.streak_days }} Days</div>
           </div>
-          <div style="background: rgba(18, 19, 14, 0.8); border: 1px solid rgba(216, 207, 188, 0.2); padding: 14px 20px; border-radius: 14px; text-align: center; min-width: 105px;">
+          <div class="public-stat-pill">
             <div style="font-size: 11px; color: var(--muted); margin-bottom: 4px;">Global Rank</div>
-            <div style="font-size: 22px; font-weight: 800; color: #ffa726; font-family: 'Outfit', sans-serif;">{{ stats.leaderboard_rank }}</div>
-
+            <div class="public-stat-num" style="font-size: 22px; font-weight: 800; color: #ffa726; font-family: 'Outfit', sans-serif;">{{ stats.leaderboard_rank }}</div>
           </div>
         </div>
 
@@ -237,7 +336,7 @@
         <h2 style="margin:0;">Showcase Projects</h2>
         <span style="font-size:12px; color:var(--muted);">{{ projects|length }} Projects</span>
       </div>
-      <div class="project-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 0;">
+      <div class="project-grid" style="gap: 14px; margin-top: 0;">
         {% for proj in projects %}
         <div class="project-card" style="padding: 16px;">
           <div>
@@ -254,7 +353,7 @@
           </div>
         </div>
         {% else %}
-        <div style="grid-column: span 3; padding:28px; text-align:center; background:rgba(30,31,25,0.4); border:1px dashed rgba(216,207,188,0.2); border-radius:12px; color:var(--muted); font-size:13px;">
+        <div style="grid-column: 1 / -1; padding:28px; text-align:center; background:rgba(30,31,25,0.4); border:1px dashed rgba(216,207,188,0.2); border-radius:12px; color:var(--muted); font-size:13px;">
           No showcase projects added yet.
         </div>
         {% endfor %}

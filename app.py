@@ -58,6 +58,32 @@ def make_slug(val):
     return re.sub(r"[^a-zA-Z0-9]", "", str(val)).lower()
 
 
+def generate_unique_slug(base_text, email=None, exclude_user_id=None):
+    """Return a unique alphanumeric lowercase slug for users.slug."""
+    email_prefix = (email or "").split("@")[0] if email else ""
+    base = (make_slug(base_text) or make_slug(email_prefix) or "student")[:132]
+    candidate = base
+    suffix = 2
+    while suffix <= 60:
+        if exclude_user_id is not None:
+            row = db_query(
+                "SELECT id FROM users WHERE slug = %s AND id != %s LIMIT 1",
+                (candidate, exclude_user_id),
+                fetchone=True
+            )
+        else:
+            row = db_query(
+                "SELECT id FROM users WHERE slug = %s LIMIT 1",
+                (candidate,),
+                fetchone=True
+            )
+        if not row:
+            return candidate
+        candidate = f"{base[:126]}{suffix}"
+        suffix += 1
+    return f"{base[:120]}{secrets.randbelow(90000) + 10000}"
+
+
 def github_api_headers():
     """Return GitHub API headers with optional Bearer GITHUB_TOKEN (5,000 req/hr)."""
     headers = {
@@ -262,6 +288,7 @@ def dump_full_database_to_backup():
 
             users_dict[email_clean] = {
                 "name": u.get("name") or "",
+                "slug": u.get("slug") or make_slug(u.get("name")) or "",
                 "password_hash": pw_to_save,
                 "headline": u.get("headline") or "Competitive Programmer & Developer",
                 "college": u.get("college") or "IMS Engineering College",
@@ -289,7 +316,7 @@ def dump_full_database_to_backup():
         print("Notice dumping database to persistent backup:", e)
 
 
-def backup_user_state(email, name=None, password_hash=None, college=None, location=None, bio=None, handle_dict=None, platform_stats=None):
+def backup_user_state(email, name=None, password_hash=None, college=None, location=None, bio=None, handle_dict=None, platform_stats=None, slug=None):
     """Update or add user state in persistent JSON backup (SQLite fallback mode only)."""
     if DB_MODE != "sqlite" or not email:
         return
@@ -299,6 +326,7 @@ def backup_user_state(email, name=None, password_hash=None, college=None, locati
 
     u = users.setdefault(email_clean, {
         "name": name or email_clean.split("@")[0].capitalize(),
+        "slug": slug or make_slug(name) or make_slug(email_clean.split("@")[0]) or "",
         "password_hash": "",
         "college": college or "IMS Engineering College",
         "location": location or "Delhi NCR, India",
@@ -309,6 +337,10 @@ def backup_user_state(email, name=None, password_hash=None, college=None, locati
 
     if name:
         u["name"] = name
+    if slug:
+        u["slug"] = slug
+    elif not u.get("slug"):
+        u["slug"] = make_slug(u.get("name")) or make_slug(email_clean.split("@")[0]) or ""
     u["password_hash"] = ""
     if college:
         u["college"] = college
@@ -1235,6 +1267,7 @@ def restore_persistent_state_to_db():
     for email, u_info in users.items():
         try:
             name = u_info.get("name") or "Prateek Vishwakarma"
+            desired_slug = (u_info.get("slug") or make_slug(name) or make_slug(email.split("@")[0]) or "student")[:140]
             pw_hash = u_info.get("password_hash") or ""
             college = u_info.get("college") or "IMS Engineering College"
             location = u_info.get("location") or "Delhi NCR, India"
@@ -1246,14 +1279,15 @@ def restore_persistent_state_to_db():
             projects_cleared_val = 1 if u_info.get("projects_cleared") else 0
 
             # Check if user exists in DB
-            existing = db_query("SELECT id, name, password_hash, college, location, bio, headline, github_url, linkedin_url, projects_cleared FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
+            existing = db_query("SELECT id, name, slug, password_hash, college, location, bio, headline, github_url, linkedin_url, projects_cleared FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
             if not existing:
+                restored_slug = generate_unique_slug(desired_slug, email)
                 db_query(
-                    "INSERT INTO users (name, email, password_hash, headline, college, location, bio, github_url, linkedin_url, role, two_factor_enabled, two_factor_method, projects_cleared, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, 'email', %s, %s)",
-                    (name, email.lower(), pw_hash, headline, college, location, bio, github_url, linkedin_url, role, projects_cleared_val, datetime.utcnow()),
+                    "INSERT INTO users (name, email, password_hash, headline, college, location, bio, github_url, linkedin_url, role, two_factor_enabled, two_factor_method, projects_cleared, slug, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, 'email', %s, %s, %s)",
+                    (name, email.lower(), pw_hash, headline, college, location, bio, github_url, linkedin_url, role, projects_cleared_val, restored_slug, datetime.utcnow()),
                     commit=True
                 )
-                existing = db_query("SELECT id, name, password_hash, college, location, bio, headline, github_url, linkedin_url, projects_cleared FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
+                existing = db_query("SELECT id, name, slug, password_hash, college, location, bio, headline, github_url, linkedin_url, projects_cleared FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
 
             if existing:
                 uid = existing["id"]
@@ -1268,6 +1302,9 @@ def restore_persistent_state_to_db():
                 elif pw_hash and not ex_hash:
                     updates.append("password_hash = %s")
                     params.append(pw_hash)
+                if not existing.get("slug"):
+                    updates.append("slug = %s")
+                    params.append(generate_unique_slug(desired_slug or existing.get("name"), email, exclude_user_id=uid))
                 if college and not existing.get("college"):
                     updates.append("college = %s")
                     params.append(college)
@@ -2002,7 +2039,7 @@ def signup():
 
         college = request.form.get("college", "").strip() or "IMS Engineering College"
         location = request.form.get("location", "").strip() or "Delhi NCR, India"
-        user_slug = (make_slug(name) or make_slug(email.split("@")[0]) or "student")[:140]
+        user_slug = generate_unique_slug(name, email)
 
         password_hash = generate_password_hash(password.strip())
         inserted = db_query(
@@ -2244,7 +2281,7 @@ def google_callback():
         users = db_query("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 1", (g_email,), fetchall=True) or []
 
     if not users:
-        g_slug = (make_slug(g_name) or make_slug(g_email.split("@")[0]) or "student")[:140]
+        g_slug = generate_unique_slug(g_name, g_email)
         db_query(
             "INSERT INTO users (name, email, password_hash, college, location, two_factor_enabled, two_factor_method, google_sub, slug, total_solved, unified_score, created_at) VALUES (%s, %s, '', 'IMS Engineering College', 'Delhi NCR, India', 1, 'email', %s, %s, 0, 0, %s)",
             (g_name, g_email, g_sub, g_slug, datetime.utcnow()),
@@ -2282,10 +2319,12 @@ def is_email_service_configured():
 
 @app.context_processor
 def inject_auth_flags():
-    """Expose auth configuration flags cleanly to all templates."""
+    """Expose auth configuration and canonical portfolio slug cleanly to all templates."""
+    fallback_slug = make_slug(session.get("user_name")) or "profile"
     return {
         "google_oauth_enabled": is_google_oauth_configured(),
         "email_service_configured": is_email_service_configured(),
+        "current_portfolio_slug": session.get("user_slug") or fallback_slug,
     }
 
 
@@ -2445,6 +2484,7 @@ def complete_student_login(user):
     session.permanent = True
     session["user_id"] = user["id"]
     session["user_name"] = user["name"]
+    session["user_slug"] = user.get("slug") or make_slug(user.get("name")) or str(user["id"])
     session["is_admin"] = user.get("role") == "admin"
 
 
@@ -2844,31 +2884,45 @@ def forgot_password():
     return render_template("forgot_password.html")
 
 
-@app.route("/p/<username>")
 @app.route("/portfolio/<username>")
+@app.route("/p/<username>")
 def public_portfolio(username):
     """Public shareable developer portfolio page accessible without login via indexed slug lookup."""
     target_user = None
     target_user_id = None
     select_cols = "id, name, email, headline, college, location, bio, github_url, linkedin_url, slug"
 
-    raw_param = (username or "").strip()
-    if raw_param.isdigit():
-        target_user = db_query(f"SELECT {select_cols} FROM users WHERE id = %s LIMIT 1", (int(raw_param),), fetchone=True)
+    def _lookup_portfolio_user(raw_val, slug_val):
+        found = None
+        if raw_val.isdigit():
+            found = db_query(f"SELECT {select_cols} FROM users WHERE id = %s LIMIT 1", (int(raw_val),), fetchone=True)
+        if not found and slug_val:
+            found = db_query(
+                f"SELECT {select_cols} FROM users WHERE LOWER(slug) = %s ORDER BY unified_score DESC, id ASC LIMIT 1",
+                (slug_val,),
+                fetchone=True
+            )
+        if not found and raw_val:
+            found = db_query(
+                f"SELECT {select_cols} FROM users WHERE LOWER(name) = LOWER(%s) ORDER BY unified_score DESC, id ASC LIMIT 1",
+                (raw_val,),
+                fetchone=True
+            )
+        if not found and slug_val:
+            found = db_query(
+                f"SELECT {select_cols} FROM users WHERE LOWER(email) LIKE %s OR LOWER(slug) LIKE %s ORDER BY unified_score DESC, id ASC LIMIT 1",
+                (f"{slug_val}@%", f"{slug_val}%"),
+                fetchone=True
+            )
+        return found
 
+    raw_param = (username or "").strip()
     input_slug = make_slug(raw_param)
-    if not target_user and input_slug:
-        target_user = db_query(
-            f"SELECT {select_cols} FROM users WHERE slug = %s ORDER BY unified_score DESC, id ASC LIMIT 1",
-            (input_slug,),
-            fetchone=True
-        )
-    if not target_user and input_slug:
-        target_user = db_query(
-            f"SELECT {select_cols} FROM users WHERE LOWER(email) LIKE %s OR slug LIKE %s ORDER BY unified_score DESC, id ASC LIMIT 1",
-            (f"{input_slug}@%", f"{input_slug}%"),
-            fetchone=True
-        )
+    target_user = _lookup_portfolio_user(raw_param, input_slug)
+
+    if not target_user and DB_MODE == "sqlite":
+        restore_persistent_state_to_db()
+        target_user = _lookup_portfolio_user(raw_param, input_slug)
 
     if target_user:
         target_user_id = target_user["id"]
@@ -2928,7 +2982,7 @@ def public_portfolio(username):
     cf_url = f"https://codeforces.com/profile/{cf_handle}" if cf_handle else "https://codeforces.com"
 
     target_user.update({
-        "headline": target_user.get("headline") or "Student Developer",
+        "headline": target_user.get("headline") or "Competitive Programmer & Developer",
         "college": target_user.get("college") or "IMS Engineering College",
         "location": target_user.get("location") or "Delhi NCR, India",
         "bio": target_user.get("bio") or "Passionate competitive programmer and developer.",
@@ -3340,11 +3394,29 @@ def dashboard():
     assignments = get_all_assignments()
     nudges = get_user_nudges(user_id)
 
-    # Fetch real user profile fields from DB
-    db_user = db_query("SELECT headline, college, location, two_factor_enabled, google_sub FROM users WHERE id = %s", (user_id,), fetchone=True) or {}
+    # Fetch real user profile fields from DB (always prefer authoritative DB name & slug)
+    db_user = db_query(
+        "SELECT id, name, slug, email, headline, college, location, two_factor_enabled, google_sub FROM users WHERE id = %s LIMIT 1",
+        (user_id,),
+        fetchone=True
+    ) or {}
+    if db_user.get("name"):
+        user_name = db_user["name"].strip()
+        session["user_name"] = user_name
+        name_parts = [p for p in user_name.split() if p]
+        if len(name_parts) >= 2:
+            user_initials = (name_parts[0][0] + name_parts[-1][0]).upper()
+        elif name_parts:
+            user_initials = name_parts[0][:2].upper()
     user_headline = db_user.get("headline") or ""
     user_college = db_user.get("college") or ""
     user_location = db_user.get("location") or ""
+    db_slug = (db_user.get("slug") or "").strip()
+    if db_user.get("id") and not db_slug:
+        db_slug = generate_unique_slug(user_name, db_user.get("email"), exclude_user_id=user_id)
+        db_query("UPDATE users SET slug = %s WHERE id = %s", (db_slug, user_id), commit=True)
+    if db_slug:
+        session["user_slug"] = db_slug
 
     # Calculate Live Global Rank: Unranked for users with 0 score
     user_rank_str = "Unranked"
@@ -3444,7 +3516,7 @@ def dashboard():
         daily_challenge = candidate_challenges[0]
 
     upcoming_contests = get_live_upcoming_contests()
-    portfolio_slug = make_slug(user_name) or "profile"
+    portfolio_slug = db_slug or make_slug(user_name) or str(user_id)
     portfolio_url = url_for("public_portfolio", username=portfolio_slug, _external=True)
     portfolio_qr_svg = generate_qr_svg(portfolio_url)
 
@@ -4626,6 +4698,7 @@ def user_profile():
 
     if request.method == "POST":
         name = request.form.get("name", "").strip()
+        custom_username = request.form.get("username", "").strip()
         headline = request.form.get("headline", "").strip()
         college = request.form.get("college", "").strip()
         location = request.form.get("location", "").strip()
@@ -4633,13 +4706,16 @@ def user_profile():
         github = request.form.get("github", "").strip()
         linkedin = request.form.get("linkedin", "").strip()
 
-        user_slug = (make_slug(name) or "")[:140]
+        cur_row = db_query("SELECT email FROM users WHERE id = %s LIMIT 1", (user_id,), fetchone=True) or {}
+        slug_source = custom_username or name
+        user_slug = generate_unique_slug(slug_source, cur_row.get("email"), exclude_user_id=user_id) if make_slug(slug_source) else ""
         if user_slug:
             db_query(
                 "UPDATE users SET name=%s, slug=%s, headline=%s, college=%s, location=%s, bio=%s, github_url=%s, linkedin_url=%s WHERE id=%s",
                 (name, user_slug, headline, college, location, bio, github, linkedin, user_id),
                 commit=True
             )
+            session["user_slug"] = user_slug
         else:
             db_query(
                 "UPDATE users SET name=%s, headline=%s, college=%s, location=%s, bio=%s, github_url=%s, linkedin_url=%s WHERE id=%s",
@@ -4671,7 +4747,7 @@ def user_profile():
 
     profile_data = {
         "name": db_user.get("name") or session.get("user_name", "Prateek Vishwakarma"),
-        "username": clean_handle(db_user.get("name") or "prateekv"),
+        "username": db_user.get("slug") or make_slug(db_user.get("name") or "") or clean_handle(db_user.get("name") or "prateekv"),
         "headline": db_user.get("headline") or "Competitive Programmer & Developer",
         "location": db_user.get("location") or "Delhi NCR, India",
         "college": db_user.get("college") or "IMS Engineering College",

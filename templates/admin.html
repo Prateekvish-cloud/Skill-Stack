@@ -120,7 +120,7 @@
         <p class="dash-sub">Monitor student progress, track platform connections, and review DSA topic mastery across
           your institution.</p>
       </div>
-      <div style="display:flex; gap:10px;">
+      <div class="section-heading-actions" style="display:flex; gap:10px; flex-wrap:wrap;">
         <button class="btn-primary" style="padding:9px 16px; font-size:13px; font-weight:700; cursor:pointer;"
           onclick="exportClassReport()">Export Class CSV ↗</button>
         <a href="{{ url_for('admin_logout') }}" class="btn-secondary"
@@ -302,7 +302,7 @@
 
       <!-- Institution Topic Mastery Breakdown -->
       <h3 style="margin:0 0 14px 0; font-size:15px; color:#D8CFBC;">Class DSA Topic Mastery Summary</h3>
-      <div style="display:grid; grid-template-columns: repeat(2, 1fr); gap:16px;">
+      <div class="admin-topic-grid">
 
         <div style="background:rgba(35,36,28,0.7); padding:14px; border-radius:10px; border:1px solid rgba(86,84,73,0.3);">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
@@ -647,7 +647,7 @@
 
     <div class="modal-body" style="padding:16px; max-height:80vh; overflow-y:auto;">
       <!-- Key Student Metrics Bar -->
-      <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; text-align:center; background:rgba(35,36,28,0.8); border:1px solid rgba(216,207,188,0.25); border-radius:10px; padding:12px; margin-bottom:16px;">
+      <div class="inspect-kpi-grid" style="background:rgba(35,36,28,0.8); border:1px solid rgba(216,207,188,0.25); border-radius:10px; padding:12px; margin-bottom:16px;">
         <div>
           <div style="font-size:10.5px; color:var(--muted);">Total Solved</div>
           <div style="font-size:16px; font-weight:800; color:var(--ink);" id="inspSolved">0</div>
@@ -670,7 +670,7 @@
       <h4 style="margin:0 0 8px 0; font-size:13px; color:#D8CFBC; display:flex; align-items:center; gap:6px;">
         <span>Platform-wise Solved Questions Breakdown</span>
       </h4>
-      <div id="inspPlatformsGrid" style="display:grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap:10px; margin-bottom:20px;">
+      <div id="inspPlatformsGrid" class="inspect-plat-grid" style="margin-bottom:20px;">
         <!-- Dynamically rendered platform mini cards -->
       </div>
 
@@ -678,7 +678,7 @@
       <h4 style="margin:0 0 10px 0; font-size:13px; color:#D8CFBC; display:flex; align-items:center; gap:6px;">
         <span>Student Analytics & Difficulty Distribution</span>
       </h4>
-      <div style="display:grid; grid-template-columns: 1.4fr 1fr; gap:14px; background:rgba(20,21,16,0.6); border:1px solid rgba(86,84,73,0.3); border-radius:10px; padding:14px;">
+      <div class="inspect-chart-grid" style="background:rgba(20,21,16,0.6); border:1px solid rgba(86,84,73,0.3); border-radius:10px; padding:14px;">
         <div>
           <div style="font-size:11px; color:var(--muted); font-weight:600; margin-bottom:8px; text-align:center;">Questions Solved per Platform</div>
           <div style="height:180px; position:relative;">

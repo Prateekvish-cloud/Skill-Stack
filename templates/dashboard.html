@@ -30,7 +30,7 @@
         </div>
       </div>
       <div class="dash-actions-right">
-        <a href="/p/{{ user_name.lower().replace(' ', '') if user_name else 'profile' }}" target="_blank" class="btn-primary" style="padding:9px 16px; font-size:13px; text-decoration:none; display:inline-block;">Public Portfolio ↗</a>
+        <a href="/p/{{ portfolio_slug or current_portfolio_slug or (user_name.lower().replace(' ', '') if user_name else 'profile') }}" target="_blank" class="btn-primary" style="padding:9px 16px; font-size:13px; text-decoration:none; display:inline-block;">Public Portfolio ↗</a>
         <button class="btn-secondary" style="padding:9px 16px; font-size:13px; cursor:pointer;" onclick="openShareModal('Developer Profile', 'SkillStack Developer Milestone', '★')">Share</button>
         <a href="{{ url_for('export_resume') }}" class="btn-secondary" style="padding:9px 16px; font-size:13px; text-decoration:none; display:inline-block;">Export Resume</a>
         <a href="{{ url_for('profiles') }}" class="btn-secondary" style="padding:9px 16px; font-size:13px; text-decoration:none; display:inline-block;">Sync Handles</a>
@@ -89,7 +89,7 @@
       <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:14px;">
         {% for assg in assignments %}
         <div style="background:rgba(20,21,16,0.8); border:1px solid rgba(57,211,83,0.25); border-radius:10px; padding:14px;">
-          <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
             <h3 style="margin:0; font-size:14px; color:var(--ink);">{{ assg.title }}</h3>
             <span style="font-size:10.5px; font-weight:700; background:rgba(57,211,83,0.15); color:#39d353; padding:2px 8px; border-radius:4px;">{{ assg.dsa_topic }}</span>
           </div>
@@ -274,7 +274,7 @@
               </div>
             </div>
             {% else %}
-            <div style="grid-column: span 3; padding:24px; text-align:center; background:rgba(30,31,25,0.4); border:1px dashed rgba(216,207,188,0.25); border-radius:10px; color:var(--muted); font-size:13px;">
+            <div style="grid-column: 1 / -1; padding:24px; text-align:center; background:rgba(30,31,25,0.4); border:1px dashed rgba(216,207,188,0.25); border-radius:10px; color:var(--muted); font-size:13px;">
               No showcase projects added yet. Click <strong>GitHub Import ↗</strong> or <strong>+ Add Project</strong> above to highlight your repositories.
             </div>
             {% endfor %}
@@ -405,7 +405,7 @@
 
                 <div class="holo-qr-actions">
                   <button type="button" class="btn-secondary" id="copyHoloLinkBtn" onclick="copyHoloPortfolioUrl()" style="flex:1; padding:7px 10px; font-size:11.5px; cursor:pointer;">Copy Link</button>
-                  <a href="/p/{{ user_name.lower().replace(' ', '') if user_name else 'profile' }}" target="_blank" id="openHoloPortfolioLink" class="btn-primary" style="flex:1; text-align:center; padding:7px 10px; font-size:11.5px; text-decoration:none;">Open Portfolio ↗</a>
+                  <a href="/p/{{ portfolio_slug or current_portfolio_slug or (user_name.lower().replace(' ', '') if user_name else 'profile') }}" target="_blank" id="openHoloPortfolioLink" class="btn-primary" style="flex:1; text-align:center; padding:7px 10px; font-size:11.5px; text-decoration:none;">Open Portfolio ↗</a>
                 </div>
               </div>
             </div>

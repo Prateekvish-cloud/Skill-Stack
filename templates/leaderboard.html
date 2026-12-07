@@ -12,7 +12,7 @@
 
     <!-- Top 3 Podium Cards — dynamic from real leaderboard data -->
     {% set ranked_users = leaderboard_users | selectattr('score_val', 'gt', 0) | list %}
-    <div class="stat-preview-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top:20px;">
+    <div class="stat-preview-grid lb-podium-grid" style="margin-top:20px;">
       {% if ranked_users|length >= 3 %}
         {% set u1 = ranked_users[0] %}
         {% set u2 = ranked_users[1] %}
@@ -25,7 +25,7 @@
           <div style="font-size:20px; font-weight:700; color:var(--ink);">{{ u2.score }}</div>
         </div>
         <!-- 1st Place (Center Highlight) -->
-        <div class="panel-alt" onclick="showCoderDetails('{{ u1.name }}', '{{ u1.college }}', {{ u1.solved }}, '{{ u1.score }}', '{{ u1.badge }}')" style="text-align:center; position:relative; border-color:rgba(216,207,188,0.5); background:linear-gradient(135deg, rgba(40,42,34,0.9), rgba(20,21,16,0.9)); transform:scale(1.04); cursor:pointer;">
+        <div class="panel-alt lb-podium-first" onclick="showCoderDetails('{{ u1.name }}', '{{ u1.college }}', {{ u1.solved }}, '{{ u1.score }}', '{{ u1.badge }}')" style="text-align:center; position:relative; border-color:rgba(216,207,188,0.5); background:linear-gradient(135deg, rgba(40,42,34,0.9), rgba(20,21,16,0.9)); transform:scale(1.04); cursor:pointer;">
           <div style="font-size:36px; margin-bottom:4px;">#1</div>
           <h3 style="font-family:var(--font-display); font-size:18px; margin:0 0 2px; color:#FFFBF4;">{{ u1.name }}</h3>
           <p style="font-size:12px; color:var(--muted); margin-bottom:8px;">{{ u1.college }} • {{ u1.badge }}</p>
@@ -48,7 +48,7 @@
         </div>
         {% endfor %}
       {% else %}
-        <div style="grid-column: span 3; padding:32px; text-align:center; color:var(--muted); font-size:13px; background:rgba(30,31,25,0.4); border:1px dashed rgba(216,207,188,0.2); border-radius:12px;">
+        <div style="grid-column: 1 / -1; padding:32px; text-align:center; color:var(--muted); font-size:13px; background:rgba(30,31,25,0.4); border:1px dashed rgba(216,207,188,0.2); border-radius:12px;">
           No ranked users yet. Connect your coding profiles to appear on the leaderboard.
         </div>
       {% endif %}

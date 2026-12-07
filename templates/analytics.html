@@ -12,7 +12,7 @@
 
     <!-- Platform Filter Tabs & Performance Summary Cards -->
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-top:20px; margin-bottom:16px;">
-      <div style="display:flex; gap:8px;" id="platformTabs">
+      <div class="analytics-tabs-wrap" id="platformTabs">
         <button class="btn-primary plat-tab active" data-plat="all" onclick="filterAnalytics('all', this)">◆ All Platforms</button>
         <button class="btn-secondary plat-tab" data-plat="gfg" onclick="filterAnalytics('gfg', this)" style="color:#2f8d46;">● GeeksforGeeks</button>
         <button class="btn-secondary plat-tab" data-plat="codechef" onclick="filterAnalytics('codechef', this)" style="color:#c9820f;">★ CodeChef</button>
@@ -20,7 +20,7 @@
         <button class="btn-secondary plat-tab" data-plat="hackerrank" onclick="filterAnalytics('hackerrank', this)" style="color:#2ec866;">■ HackerRank</button>
       </div>
 
-      <div style="display:flex; gap:12px;">
+      <div class="analytics-stats-wrap" style="display:flex; gap:12px;">
         <div class="stat-box-sm" style="background:rgba(35,36,28,0.6); padding:8px 14px; border-radius:10px; border:1px solid var(--border);">
           <span style="font-size:11px; color:var(--muted); text-transform:uppercase;">Top Platform Solved</span>
           <div style="font-weight:700; font-size:16px; color:#39d353;" id="statPeak">
@@ -38,7 +38,7 @@
 
     <!-- Multi-Platform Rating Progress Line Chart -->
     <div class="panel" style="margin-top:0;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
         <div>
           <h2 style="margin:0;" id="chartTitle">Multi-Platform Solved Progression</h2>
           <span style="font-size:11px; color:var(--muted);">Vertical Axis (Y-Axis) = Exact Count of Solved Problems (0 to {{ peak_solved }})</span>
@@ -51,7 +51,7 @@
     <!-- Connected Platform Solved Summary Log Table -->
     <div class="panel" style="margin-top:24px;">
       <h2>Platform Solved Summary</h2>
-      <div class="lb-row lb-head" style="grid-template-columns: 140px 1.8fr 120px 150px 120px;">
+      <div class="lb-row lb-head analytics-summary-row">
         <span>Platform</span>
         <span>Profile / Handle Sync</span>
         <span>Sync Date</span>
@@ -60,7 +60,7 @@
       </div>
       <div id="contestList">
         {% for c in contests %}
-        <div class="lb-row contest-row" data-plat="{{ c.platform }}" style="grid-template-columns: 140px 1.8fr 120px 150px 120px;">
+        <div class="lb-row contest-row analytics-summary-row" data-plat="{{ c.platform }}">
           <span class="plat-badge-pill" style="font-size:11px; font-weight:600; width:fit-content; background:{{ 'rgba(255,167,38,0.15)' if c.platform == 'leetcode' else ('rgba(201,130,15,0.15)' if c.platform == 'codechef' else ('rgba(47,141,70,0.15)' if c.platform in ['gfg','geeksforgeeks'] else 'rgba(46,200,102,0.15)')) }}; color:{{ '#ffa726' if c.platform == 'leetcode' else ('#c9820f' if c.platform == 'codechef' else ('#2f8d46' if c.platform in ['gfg','geeksforgeeks'] else '#2ec866')) }};">
             {{ c.plat_label }}
           </span>

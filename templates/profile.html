@@ -7,7 +7,7 @@
   <main class="dash-main">
     <div class="section-heading" style="margin-bottom:6px;">
       <h1 class="dash-title">My Developer Profile</h1>
-      <div style="display:flex; gap:10px;">
+      <div class="section-heading-actions" style="display:flex; gap:10px; flex-wrap:wrap;">
         <a href="{{ url_for('public_portfolio', username=profile.username) }}" target="_blank" class="btn-primary" style="padding:8px 16px; font-size:13px; text-decoration:none; display:inline-block;">Share Public Portfolio ↗</a>
         <a href="{{ url_for('export_resume') }}" class="btn-secondary" style="padding:8px 16px; font-size:13px; text-decoration:none; display:inline-block;">Export Resume ↗</a>
       </div>
@@ -44,7 +44,7 @@
     <!-- Edit Profile Form -->
     <div class="panel" style="margin-top:24px;">
       <h2>Edit Profile Information</h2>
-      <form action="{{ url_for('user_profile') }}" method="POST" class="auth-form" style="display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap:18px;">
+      <form action="{{ url_for('user_profile') }}" method="POST" class="auth-form profile-form-grid">
         <div class="field">
           <label>Full Name</label>
           <input type="text" name="name" value="{{ profile.name }}" required />
@@ -55,7 +55,7 @@
           <input type="text" name="username" value="{{ profile.username }}" required />
         </div>
 
-        <div class="field" style="grid-column: span 2;">
+        <div class="field profile-span-full">
           <label>Headline</label>
           <input type="text" name="headline" value="{{ profile.headline }}" required />
         </div>
@@ -101,7 +101,7 @@
           </datalist>
         </div>
 
-        <div class="field" style="grid-column: span 2;">
+        <div class="field profile-span-full">
           <label>Bio Summary</label>
           <textarea name="bio" rows="3" style="width:100%; padding:11px 13px; border:1px solid var(--border); border-radius:10px; font-size:14px; background:rgba(15,32,27,0.8); color:var(--ink); font-family:var(--font-sans);">{{ profile.bio }}</textarea>
         </div>
@@ -116,7 +116,7 @@
           <input type="url" name="linkedin" value="{{ profile.linkedin }}" />
         </div>
 
-        <div style="grid-column: span 2; display:flex; justify-content:flex-end; margin-top:10px;">
+        <div class="profile-span-full" style="display:flex; justify-content:flex-end; margin-top:10px;">
           <button type="submit" class="btn-primary" style="padding:10px 24px;">Save Profile Changes</button>
         </div>
       </form>
@@ -216,7 +216,7 @@
     <div class="panel" id="security-password" style="margin-top:24px;">
       <h2 style="margin:0 0 4px 0;">Account Password</h2>
       <p style="font-size:12.5px; color:var(--muted); margin:0 0 14px 0;">Update your SkillStack sign-in password at any time.</p>
-      <form action="{{ url_for('change_password') }}" method="POST" class="auth-form" style="display:grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap:14px;">
+      <form action="{{ url_for('change_password') }}" method="POST" class="auth-form password-form-grid">
         {% if has_password %}
         <div class="field">
           <label>Current Password</label>
