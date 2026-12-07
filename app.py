@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from email.message import EmailMessage
 from datetime import datetime, timedelta
 
-from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify, Response, make_response
+from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify, Response, make_response, send_from_directory
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
 import mysql.connector
@@ -103,6 +103,16 @@ def github_api_headers():
 def ping_health():
     """Health check & uptime monitor endpoint to keep Render warm 24/7."""
     return jsonify({"status": "ok", "app": "SkillStack", "timestamp": datetime.now().isoformat()}), 200
+
+
+@app.route("/favicon.ico")
+def favicon():
+    """Serve the SkillStack project favicon for standard browser requests."""
+    return send_from_directory(
+        os.path.join(app.root_path, "static"),
+        "favicon.ico",
+        mimetype="image/vnd.microsoft.icon",
+    )
 
 DB_MODE = "sqlite"
 _PG_POOL = None

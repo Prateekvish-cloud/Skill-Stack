@@ -8,7 +8,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=9">
+  <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='images/favicon-32x32.png') }}">
+  <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='images/apple-touch-icon.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=10">
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
     body {
@@ -200,7 +203,7 @@
   <!-- Top Public Bar -->
   <nav class="public-nav">
     <a href="/" class="public-logo">
-      <div class="public-logo-icon">◆</div>
+      <img src="{{ url_for('static', filename='images/logo.png') }}" alt="SkillStack" style="width:32px; height:32px; object-fit:contain; flex-shrink:0; filter:drop-shadow(0 2px 8px rgba(139,92,246,0.35));" />
       <span>SkillStack</span>
       <span class="public-nav-pill" style="font-size: 11px; background: rgba(216, 207, 188, 0.15); border: 1px solid rgba(216, 207, 188, 0.3); padding: 2px 8px; border-radius: 12px; font-weight: 600; color: #D8CFBC;">Public Portfolio</span>
     </a>
@@ -400,8 +403,9 @@
 
 
     <!-- Footer Banner -->
-    <div style="text-align: center; padding: 40px 0; color: var(--muted); font-size: 13px; border-top: 1px solid rgba(216, 207, 188, 0.1); margin-top: 40px;">
-      Powered by <strong style="color: #D8CFBC;">SkillStack</strong> • Unified Competitive Coding Portfolio Aggregator
+    <div style="text-align: center; padding: 40px 0; color: var(--muted); font-size: 13px; border-top: 1px solid rgba(216, 207, 188, 0.1); margin-top: 40px; display:flex; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap;">
+      <img src="{{ url_for('static', filename='images/logo.png') }}" alt="" style="width:20px; height:20px; object-fit:contain;" />
+      <span>Powered by <strong style="color: #D8CFBC;">SkillStack</strong> • Unified Competitive Coding Portfolio Aggregator</span>
     </div>
 
   </div>

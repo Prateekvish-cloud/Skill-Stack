@@ -67,11 +67,43 @@ body {
     font-weight: 700;
     font-size: 20px;
     color: var(--ink);
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
 }
 
-.brand span {
+.brand .brand-text {
+    color: var(--ink);
+    display: inline;
+    white-space: nowrap;
+}
+
+.brand > span:not(.brand-full):not(.brand-compact):not(.brand-text):not(.brand-wordmark),
+.brand .brand-text > span,
+.brand .brand-accent {
     color: var(--primary);
     text-shadow: 0 0 12px rgba(216, 207, 188, 0.4);
+}
+
+.brand-logo {
+    width: 30px;
+    height: 30px;
+    object-fit: contain;
+    flex-shrink: 0;
+    display: block;
+    filter: drop-shadow(0 2px 8px rgba(139, 92, 246, 0.28));
+}
+
+.brand-logo-sm {
+    width: 24px;
+    height: 24px;
+}
+
+.brand-logo-compact {
+    width: 28px;
+    height: 28px;
+    object-fit: contain;
+    display: block;
 }
 
 
@@ -557,12 +589,20 @@ body {
 }
 
 .sidebar .brand {
-    display: block;
+    display: flex;
+    align-items: center;
     padding: 0 10px;
     margin-bottom: 18px;
     font-size: 22px;
     white-space: nowrap;
     overflow: hidden;
+}
+
+.sidebar .brand-full {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--ink);
 }
 
 .sidebar .brand-compact {

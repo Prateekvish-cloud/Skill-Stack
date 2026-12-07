@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="static/images/logo.png" alt="SkillStack Logo" width="110" />
+</p>
+
 # Skill Stack — Login / Signup / Dashboard
 
 This is the first working piece of the Skill Stack project: account

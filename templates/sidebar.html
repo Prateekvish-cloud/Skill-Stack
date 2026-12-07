@@ -1,5 +1,8 @@
 <div class="mobile-top-nav">
-  <a href="{{ url_for('dashboard') }}" class="brand" style="text-decoration:none;">Skill<span>Stack</span></a>
+  <a href="{{ url_for('dashboard') }}" class="brand" style="text-decoration:none; gap:8px; font-size:18px;">
+    <img src="{{ url_for('static', filename='images/logo.png') }}" alt="SkillStack" class="brand-logo brand-logo-sm" />
+    <span class="brand-text">Skill<span>Stack</span></span>
+  </a>
   <div style="display:flex; align-items:center; gap:10px;">
     <a href="{{ url_for('user_profile') }}" style="text-decoration:none;">
       <div style="background:#D8CFBC; color:#1e1f19; font-weight:800; display:flex; align-items:center; justify-content:center; border-radius:50%; width:32px; height:32px; font-size:12px;">
@@ -60,8 +63,13 @@
 
 <aside class="sidebar">
   <a href="{{ url_for('dashboard') }}" class="brand" title="SkillStack" style="text-decoration:none;">
-    <span class="brand-full">Skill<span>Stack</span></span>
-    <span class="brand-compact" aria-hidden="true">S<span>S</span></span>
+    <span class="brand-full">
+      <img src="{{ url_for('static', filename='images/logo.png') }}" alt="SkillStack" class="brand-logo" />
+      <span class="brand-text">Skill<span>Stack</span></span>
+    </span>
+    <span class="brand-compact" aria-hidden="true">
+      <img src="{{ url_for('static', filename='images/logo.png') }}" alt="SkillStack" class="brand-logo-compact" />
+    </span>
   </a>
   
   <div class="sidebar-section-label">Menu</div>
