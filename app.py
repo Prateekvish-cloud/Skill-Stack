@@ -30,6 +30,8 @@ except ImportError:
 load_dotenv()
 
 CONTESTS_CACHE = {"timestamp": 0, "data": []}
+GITHUB_PROJECTS_SYNC_CACHE = {}
+GITHUB_PROJECTS_SYNC_TTL = 600
 
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
@@ -174,7 +176,8 @@ def dump_full_database_to_backup():
                 "role": u.get("role") or "student",
                 "handles": handles,
                 "platform_stats": platform_stats,
-                "projects": cleaned_projs
+                "projects": cleaned_projs,
+                "projects_cleared": bool(u.get("projects_cleared"))
             }
 
         ann_rows = db_query("SELECT title, content, priority, author, created_at FROM announcements", fetchall=True) or []
@@ -252,6 +255,7 @@ def init_db_tables():
                     two_factor_secret TEXT,
                     backup_codes_hash TEXT,
                     google_sub TEXT,
+                    projects_cleared INTEGER DEFAULT 0,
                     created_at TIMESTAMP
                 );
             """)
@@ -393,6 +397,7 @@ def init_db_tables():
                     two_factor_secret TEXT,
                     backup_codes_hash TEXT,
                     google_sub TEXT,
+                    projects_cleared INTEGER DEFAULT 0,
                     created_at TIMESTAMP
                 );
                 """,
@@ -536,6 +541,7 @@ def init_db_tables():
                     two_factor_secret TEXT,
                     backup_codes_hash TEXT,
                     google_sub VARCHAR(255),
+                    projects_cleared TINYINT(1) DEFAULT 0,
                     created_at DATETIME
                 );
             """)
@@ -675,7 +681,8 @@ def init_db_tables():
             ("two_factor_method", "VARCHAR(32) DEFAULT 'email'"),
             ("two_factor_secret", "TEXT"),
             ("backup_codes_hash", "TEXT"),
-            ("google_sub", "TEXT")
+            ("google_sub", "TEXT"),
+            ("projects_cleared", "INTEGER DEFAULT 0")
         ]
         for col, col_type in user_cols:
             try:
@@ -955,16 +962,17 @@ def restore_persistent_state_to_db():
             github_url = u_info.get("github_url") or ""
             linkedin_url = u_info.get("linkedin_url") or ""
             role = u_info.get("role") or "student"
+            projects_cleared_val = 1 if u_info.get("projects_cleared") else 0
 
             # Check if user exists in DB
-            existing = db_query("SELECT id, name, password_hash, college, location, bio, headline, github_url, linkedin_url FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
+            existing = db_query("SELECT id, name, password_hash, college, location, bio, headline, github_url, linkedin_url, projects_cleared FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
             if not existing:
                 db_query(
-                    "INSERT INTO users (name, email, password_hash, headline, college, location, bio, github_url, linkedin_url, role, two_factor_enabled, two_factor_method, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, 'email', %s)",
-                    (name, email.lower(), pw_hash, headline, college, location, bio, github_url, linkedin_url, role, datetime.utcnow()),
+                    "INSERT INTO users (name, email, password_hash, headline, college, location, bio, github_url, linkedin_url, role, two_factor_enabled, two_factor_method, projects_cleared, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, 'email', %s, %s)",
+                    (name, email.lower(), pw_hash, headline, college, location, bio, github_url, linkedin_url, role, projects_cleared_val, datetime.utcnow()),
                     commit=True
                 )
-                existing = db_query("SELECT id, name, password_hash, college, location, bio, headline, github_url, linkedin_url FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
+                existing = db_query("SELECT id, name, password_hash, college, location, bio, headline, github_url, linkedin_url, projects_cleared FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
 
             if existing:
                 uid = existing["id"]
@@ -1013,13 +1021,34 @@ def restore_persistent_state_to_db():
                         s_lbl = ps.get("label", "Connected")
                         save_user_coding_profile(uid, plat, h_val, s_rat, s_cnt, s_lbl)
 
-                # Restore projects
+                # Restore projects preserving stars, forks, and repo URLs
                 for pr in u_info.get("projects", []):
-                    p_title = pr.get("title")
+                    p_title = (pr.get("title") or "").strip()
+                    p_repo = (pr.get("repo_url") or "").strip()
                     if p_title:
-                        ex_proj = db_query("SELECT id FROM projects WHERE user_id = %s AND title = %s", (uid, p_title), fetchone=True)
+                        if p_repo:
+                            ex_proj = db_query(
+                                "SELECT id FROM projects WHERE user_id = %s AND (repo_url = %s OR LOWER(title) = LOWER(%s))",
+                                (uid, p_repo, p_title),
+                                fetchone=True
+                            )
+                        else:
+                            ex_proj = db_query(
+                                "SELECT id FROM projects WHERE user_id = %s AND LOWER(title) = LOWER(%s)",
+                                (uid, p_title),
+                                fetchone=True
+                            )
                         if not ex_proj:
-                            save_user_project(uid, p_title, pr.get("description", ""), pr.get("tags", []), pr.get("repo_url", ""), pr.get("demo_url", ""))
+                            save_user_project(
+                                uid,
+                                p_title,
+                                pr.get("description", ""),
+                                pr.get("tags", []),
+                                p_repo,
+                                pr.get("demo_url", ""),
+                                stars=pr.get("stars", 1),
+                                forks=pr.get("forks", 0)
+                            )
         except Exception as err:
             print(f"Notice restoring persistent user {email}: {err}")
 
@@ -1114,14 +1143,179 @@ def get_user_projects(user_id):
     return []
 
 
-def save_user_project(user_id, title, description, tags, repo_url, demo_url):
+def save_user_project(user_id, title, description, tags, repo_url, demo_url, stars=1, forks=0):
     """Save new project to DB."""
     tags_str = ",".join(tags) if isinstance(tags, list) else str(tags)
     query = """
         INSERT INTO projects (user_id, title, description, stars, forks, tags, repo_url, demo_url, created_at)
-        VALUES (%s, %s, %s, 1, 0, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
-    return db_query(query, (user_id, title, description, tags_str, repo_url, demo_url, datetime.utcnow()), commit=True)
+    return db_query(
+        query,
+        (user_id, title[:200], description, int(stars or 0), int(forks or 0), tags_str[:255], (repo_url or "")[:255], (demo_url or "")[:255], datetime.utcnow()),
+        commit=True
+    )
+
+
+def resolve_user_github_username(user_id, explicit_username=""):
+    """Resolve user's clean GitHub handle from explicit input, connected coding profile, or users.github_url."""
+    username = (explicit_username or "").strip()
+    if not username:
+        gh_prof = db_query(
+            "SELECT username FROM coding_profiles WHERE user_id = %s AND LOWER(platform) = 'github' ORDER BY id DESC",
+            (user_id,), fetchone=True
+        )
+        if gh_prof and gh_prof.get("username"):
+            username = gh_prof["username"]
+
+    if not username:
+        db_user = db_query("SELECT github_url FROM users WHERE id = %s", (user_id,), fetchone=True)
+        if db_user and db_user.get("github_url"):
+            username = db_user["github_url"].strip()
+
+    if not username:
+        return ""
+
+    if "github.com/" in username:
+        username = username.split("github.com/")[-1].strip("/").split("/")[0]
+    return re.sub(r"^@+", "", username).strip()
+
+
+def fetch_github_public_repos(username, timeout=8):
+    """Fetch and normalize non-forked public GitHub repositories for username.
+
+    Returns (repos, error_info) where error_info is None on success or (message, status_code).
+    """
+    clean_user = re.sub(r"^@+", "", (username or "").strip())
+    if not clean_user:
+        return [], ("GitHub username is required.", 400)
+
+    url = f"https://api.github.com/users/{urllib.parse.quote(clean_user)}/repos?sort=stars&per_page=30&type=public"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "SkillStack-App/1.0 (Python)",
+            "Accept": "application/vnd.github.v3+json"
+        }
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            repos_raw = json.loads(response.read().decode())
+            repos = []
+            for r in repos_raw:
+                if r.get("fork"):
+                    continue
+                repos.append({
+                    "name": r.get("name", ""),
+                    "full_name": r.get("full_name", ""),
+                    "description": r.get("description") or "",
+                    "stars": r.get("stargazers_count", 0),
+                    "forks": r.get("forks_count", 0),
+                    "language": r.get("language") or "",
+                    "repo_url": r.get("html_url", ""),
+                    "homepage": r.get("homepage") or "",
+                    "topics": r.get("topics", [])
+                })
+            repos.sort(key=lambda x: x["stars"], reverse=True)
+            return repos, None
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return [], (f"GitHub account '{clean_user}' not found. Please check the username.", 404)
+        return [], (f"GitHub API error ({e.code}): {e.reason}", 500)
+    except Exception as e:
+        return [], (f"Could not fetch GitHub repos: {str(e)}", 500)
+
+
+def insert_github_repo_project(user_id, repo):
+    """Insert a GitHub repository dictionary into projects if not already present. Return True if inserted."""
+    raw_name = (repo.get("name") or "").strip()
+    title = raw_name.replace("-", " ").replace("_", " ").title() or "GitHub Repository"
+    description = (repo.get("description") or "").strip() or f"GitHub project: {raw_name}"
+
+    tags_list = []
+    if repo.get("language"):
+        tags_list.append(repo["language"])
+    for topic in (repo.get("topics") or [])[:4]:
+        if topic and topic not in tags_list:
+            tags_list.append(str(topic).replace("-", " ").title())
+    if not tags_list:
+        tags_list = ["GitHub"]
+
+    repo_url = (repo.get("repo_url") or "").strip()
+    homepage = (repo.get("homepage") or "").strip()
+    if homepage and not (homepage.startswith("http://") or homepage.startswith("https://")):
+        homepage = "https://" + homepage
+
+    if repo_url:
+        existing = db_query(
+            "SELECT id FROM projects WHERE user_id = %s AND (repo_url = %s OR LOWER(title) = LOWER(%s))",
+            (user_id, repo_url, title),
+            fetchone=True
+        )
+    else:
+        existing = db_query(
+            "SELECT id FROM projects WHERE user_id = %s AND LOWER(title) = LOWER(%s)",
+            (user_id, title),
+            fetchone=True
+        )
+    if existing:
+        return False
+
+    res = save_user_project(
+        user_id,
+        title,
+        description,
+        tags_list,
+        repo_url,
+        homepage,
+        stars=repo.get("stars", 0),
+        forks=repo.get("forks", 0)
+    )
+    return bool(res)
+
+
+def sync_github_projects_for_user(user_id, force=False, limit=6):
+    """Auto-populate Showcase Projects from connected GitHub repos when user's project list is empty.
+
+    Respects explicit user deletion via users.projects_cleared unless force=True.
+    Caches failed/empty remote lookups briefly so slow or rate-limited GitHub calls don't stall page loads.
+    """
+    if not user_id:
+        return 0
+
+    if not force:
+        existing_rows = db_query("SELECT id FROM projects WHERE user_id = %s LIMIT 1", (user_id,), fetchall=True) or []
+        if existing_rows:
+            return 0
+        u_row = db_query("SELECT projects_cleared FROM users WHERE id = %s", (user_id,), fetchone=True) or {}
+        if u_row.get("projects_cleared"):
+            return 0
+
+    gh_username = resolve_user_github_username(user_id)
+    if not gh_username:
+        return 0
+
+    cache_key = (user_id, gh_username.lower())
+    if not force:
+        last_try = GITHUB_PROJECTS_SYNC_CACHE.get(cache_key, 0)
+        if time.time() - last_try < GITHUB_PROJECTS_SYNC_TTL:
+            return 0
+
+    GITHUB_PROJECTS_SYNC_CACHE[cache_key] = time.time()
+    repos, err_info = fetch_github_public_repos(gh_username, timeout=5)
+    if err_info or not repos:
+        return 0
+
+    imported = 0
+    for r in repos[:limit]:
+        if insert_github_repo_project(user_id, r):
+            imported += 1
+
+    if imported > 0:
+        db_query("UPDATE users SET projects_cleared = 0 WHERE id = %s", (user_id,), commit=True)
+        check_and_award_badges(user_id)
+        dump_full_database_to_backup()
+    return imported
 
 
 def delete_user_project(user_id, project_id):
@@ -2436,6 +2630,7 @@ def public_portfolio(username):
         "codeforces_url": cf_url
     })
 
+    sync_github_projects_for_user(target_user_id)
     user_projects = get_user_projects(target_user_id)
     user_badges = get_user_badges(target_user_id)
 
@@ -2813,6 +3008,7 @@ def dashboard():
     medium_count = next((p.get("medium", 0) for p in connected_platforms if p["key"] == "leetcode"), 0)
     hard_count = next((p.get("hard", 0) for p in connected_platforms if p["key"] == "leetcode"), 0)
 
+    sync_github_projects_for_user(user_id)
     user_projects = get_user_projects(user_id)
     check_and_award_badges(user_id)
     user_badges = get_user_badges(user_id)
@@ -3416,6 +3612,7 @@ def skills():
 @login_required
 def projects():
     user_id = session.get("user_id", 1)
+    sync_github_projects_for_user(user_id)
     user_projects = get_user_projects(user_id)
     return render_template("projects.html", user_name=session.get("user_name"), projects=user_projects, active_page="projects")
 
@@ -4603,6 +4800,10 @@ def connect_platform():
         solved_cnt = (result.get("total_solved") if result else 0) or 0
 
         save_user_coding_profile(user_id, platform, handle, rating_val, solved_cnt, solved_val)
+        if platform == "github":
+            db_query("UPDATE users SET projects_cleared = 0 WHERE id = %s", (user_id,), commit=True)
+            GITHUB_PROJECTS_SYNC_CACHE.pop((user_id, handle.lower()), None)
+            sync_github_projects_for_user(user_id, force=False, limit=6)
         u_rec = db_query("SELECT email FROM users WHERE id = %s", (user_id,), fetchone=True)
         if u_rec and u_rec.get("email"):
             backup_user_state(u_rec["email"], handle_dict={platform: handle})
@@ -4655,6 +4856,10 @@ def batch_connect_platforms():
                     solved_val = res.get("solved_label") or res.get("solved") or "0 Solved"
                     solved_cnt = res.get("total_solved") or 0
                     save_user_coding_profile(user_id, platform_key, handle, rating_val, solved_cnt, solved_val)
+                    if platform_key == "github":
+                        db_query("UPDATE users SET projects_cleared = 0 WHERE id = %s", (user_id,), commit=True)
+                        GITHUB_PROJECTS_SYNC_CACHE.pop((user_id, handle.lower()), None)
+                        sync_github_projects_for_user(user_id, force=False, limit=6)
                     save_sync_log(user_id, platform_key, "✓ Synced (200 OK)", f"Batch linked handle @{handle}: {solved_val}")
                     connected_results.append(platform_key)
 
@@ -4901,6 +5106,7 @@ def add_project():
         tags = ["Python", "Full Stack"]
 
     project_id = save_user_project(user_id, title, description, tags, repo_url or "", demo_url or "")
+    db_query("UPDATE users SET projects_cleared = 0 WHERE id = %s", (user_id,), commit=True)
     check_and_award_badges(user_id)
     dump_full_database_to_backup()
 
@@ -4917,32 +5123,13 @@ def add_project():
         }
     })
 
+
 @app.route("/api/github-repos")
 @login_required
 def api_github_repos():
     """Fetch user's GitHub repos for import into portfolio."""
     user_id = session.get("user_id", 1)
-    username = request.args.get("username", "").strip()
-
-    if not username:
-        # Check latest connected GitHub profile in DB
-        gh_prof = db_query(
-            "SELECT username FROM coding_profiles WHERE user_id = %s AND platform = 'github' ORDER BY id DESC",
-            (user_id,), fetchone=True
-        )
-        if gh_prof and gh_prof.get("username"):
-            username = gh_prof["username"]
-
-    if not username:
-        # Fallback: check users table github_url
-        db_user = db_query("SELECT github_url FROM users WHERE id = %s", (user_id,), fetchone=True)
-        if db_user and db_user.get("github_url"):
-            gh_url = db_user["github_url"].strip()
-            # Extract handle from URL if full URL
-            if "github.com/" in gh_url:
-                username = gh_url.split("github.com/")[-1].strip("/").split("/")[0]
-            else:
-                username = gh_url
+    username = resolve_user_github_username(user_id, request.args.get("username", ""))
 
     if not username:
         return jsonify({
@@ -4950,44 +5137,11 @@ def api_github_repos():
             "error": "No GitHub handle found. Enter your GitHub username in the input box above to fetch your repositories."
         }), 400
 
-    # Ensure clean username format
-    if "github.com/" in username:
-        username = username.split("github.com/")[-1].strip("/").split("/")[0]
-
-    url = f"https://api.github.com/users/{username}/repos?sort=stars&per_page=30&type=public"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "SkillStack-App/1.0 (Python)",
-            "Accept": "application/vnd.github.v3+json"
-        }
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=8) as response:
-            repos_raw = json.loads(response.read().decode())
-            repos = []
-            for r in repos_raw:
-                if r.get("fork"):
-                    continue  # Skip forked repos by default
-                repos.append({
-                    "name": r.get("name", ""),
-                    "full_name": r.get("full_name", ""),
-                    "description": r.get("description") or "",
-                    "stars": r.get("stargazers_count", 0),
-                    "forks": r.get("forks_count", 0),
-                    "language": r.get("language") or "",
-                    "repo_url": r.get("html_url", ""),
-                    "homepage": r.get("homepage") or "",
-                    "topics": r.get("topics", [])
-                })
-            repos.sort(key=lambda x: x["stars"], reverse=True)
-            return jsonify({"success": True, "repos": repos, "github_username": username})
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return jsonify({"success": False, "error": f"GitHub account '{username}' not found. Please check the username."}), 404
-        return jsonify({"success": False, "error": f"GitHub API error ({e.code}): {e.reason}"}), 500
-    except Exception as e:
-        return jsonify({"success": False, "error": f"Could not fetch GitHub repos: {str(e)}"}), 500
+    repos, err_info = fetch_github_public_repos(username, timeout=8)
+    if err_info:
+        msg, code = err_info
+        return jsonify({"success": False, "error": msg}), code
+    return jsonify({"success": True, "repos": repos, "github_username": username})
 
 
 @app.route("/api/import-github-repos", methods=["POST"])
@@ -5004,45 +5158,15 @@ def api_import_github_repos():
     imported = 0
     skipped = 0
     for r in repos:
-        title = r.get("name", "").replace("-", " ").replace("_", " ").title()
-        description = r.get("description") or f"GitHub project: {r.get('name', '')}"
-        tags_list = []
-        if r.get("language"):
-            tags_list.append(r["language"])
-        for topic in r.get("topics", [])[:4]:
-            if topic not in tags_list:
-                tags_list.append(topic.replace("-", " ").title())
-        if not tags_list:
-            tags_list = ["GitHub"]
-
-        repo_url = r.get("repo_url", "")
-        homepage = (r.get("homepage") or "").strip()
-        if homepage and not (homepage.startswith("http://") or homepage.startswith("https://")):
-            homepage = "https://" + homepage
-        stars = r.get("stars", 0)
-        forks = r.get("forks", 0)
-
-        # Check if already imported (by repo_url)
-        existing = db_query(
-            "SELECT id FROM projects WHERE user_id = %s AND repo_url = %s",
-            (user_id, repo_url), fetchone=True
-        )
-        if existing:
-            skipped += 1
-            continue
-
-        tags_str = ",".join(tags_list)
-        res = db_query(
-            "INSERT INTO projects (user_id, title, description, stars, forks, tags, repo_url, demo_url, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (user_id, title, description, stars, forks, tags_str, repo_url, homepage, datetime.utcnow()),
-            commit=True
-        )
-        if res:
+        if insert_github_repo_project(user_id, r):
             imported += 1
         else:
             skipped += 1
 
+    if imported > 0:
+        db_query("UPDATE users SET projects_cleared = 0 WHERE id = %s", (user_id,), commit=True)
     check_and_award_badges(user_id)
+    dump_full_database_to_backup()
     return jsonify({
         "success": True,
         "message": f"Imported {imported} repo{'s' if imported != 1 else ''} successfully." + (f" ({skipped} already existed or failed.)" if skipped else ""),
@@ -5051,14 +5175,18 @@ def api_import_github_repos():
     })
 
 
-
-
 @app.route("/api/delete-project/<int:project_id>", methods=["DELETE"])
 @login_required
 def delete_project(project_id):
     user_id = session.get("user_id", 1)
     success = delete_user_project(user_id, project_id)
     if success:
+        remaining = get_user_projects(user_id)
+        db_query(
+            "UPDATE users SET projects_cleared = %s WHERE id = %s",
+            (1 if len(remaining) == 0 else 0, user_id),
+            commit=True
+        )
         dump_full_database_to_backup()
     return jsonify({
         "success": success,

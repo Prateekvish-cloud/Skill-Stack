@@ -242,9 +242,12 @@
 
         <!-- Showcase Projects (Full Width of Main Column) -->
         <div class="panel" id="projects" style="margin-top:0;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; gap:8px; flex-wrap:wrap;">
             <h2 style="margin:0;">Showcase Projects</h2>
-            <button class="btn-secondary" style="font-size:12px; padding:6px 14px;" onclick="openAddProjectModal()">+ Add Project</button>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <a href="{{ url_for('projects') }}" class="btn-secondary" style="font-size:12px; padding:6px 12px; text-decoration:none;">GitHub Import ↗</a>
+              <button class="btn-secondary" style="font-size:12px; padding:6px 14px;" onclick="openAddProjectModal()">+ Add Project</button>
+            </div>
           </div>
           <div class="project-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 0;">
             {% for proj in projects %}
@@ -256,15 +259,23 @@
                 </div>
                 <p class="project-desc" style="font-size:12.5px; margin-bottom:12px;">{{ proj.description }}</p>
               </div>
-              <div class="project-tags">
-                {% for tag in proj.tags %}
-                <span class="tag-pill">{{ tag }}</span>
-                {% endfor %}
+              <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:8px; flex-wrap:wrap;">
+                <div class="project-tags">
+                  {% for tag in proj.tags %}
+                  <span class="tag-pill">{{ tag }}</span>
+                  {% endfor %}
+                </div>
+                {% if proj.repo_url or proj.demo_url %}
+                <div style="display:flex; gap:6px;">
+                  {% if proj.repo_url %}<a href="{{ proj.repo_url }}" target="_blank" style="font-size:11px; color:#D8CFBC; text-decoration:none; padding:2px 7px; border:1px solid rgba(216,207,188,0.22); border-radius:6px;">Repo ↗</a>{% endif %}
+                  {% if proj.demo_url %}<a href="{{ proj.demo_url }}" target="_blank" style="font-size:11px; color:#39d353; text-decoration:none; padding:2px 7px; border:1px solid rgba(57,211,83,0.3); border-radius:6px;">Live</a>{% endif %}
+                </div>
+                {% endif %}
               </div>
             </div>
             {% else %}
             <div style="grid-column: span 3; padding:24px; text-align:center; background:rgba(30,31,25,0.4); border:1px dashed rgba(216,207,188,0.25); border-radius:10px; color:var(--muted); font-size:13px;">
-              No showcase projects added yet. Click <strong>+ Add Project</strong> above to highlight your GitHub repositories.
+              No showcase projects added yet. Click <strong>GitHub Import ↗</strong> or <strong>+ Add Project</strong> above to highlight your repositories.
             </div>
             {% endfor %}
           </div>
@@ -430,7 +441,7 @@
         <div class="modal-plat-icon" style="background:rgba(216,207,188,0.2); color:#D8CFBC;">🚀</div>
         <div>
           <h3 style="margin:0; font-size:16px; color:var(--ink);">Add New Project</h3>
-          <p style="margin:0; font-size:12px; color:var(--muted);">Showcase your work on your SkillStack portfolio</p>
+          <p style="margin:0; font-size:12px; color:var(--muted);">Add manually or <a href="{{ url_for('projects') }}" style="color:#ffa726; text-decoration:none; font-weight:600;">import from GitHub ↗</a></p>
         </div>
       </div>
       <button class="modal-close-btn" onclick="closeAddProjectModal()">&times;</button>
