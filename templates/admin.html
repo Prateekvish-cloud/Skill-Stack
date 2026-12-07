@@ -11,10 +11,12 @@
 
   <!-- Dedicated Admin Sidebar Navigation Card (Identical Structure & Theme to Student Sidebar) -->
   <aside class="sidebar">
-    <a href="{{ url_for('admin_dashboard') }}" class="brand"
-      style="text-decoration:none; display:block;">Skill<span>Stack</span> <span
+    <a href="{{ url_for('admin_dashboard') }}" class="brand" title="SkillStack Educator Console" style="text-decoration:none;">
+      <span class="brand-full">Skill<span>Stack</span> <span
         style="font-size:10px; color:var(--primary); display:block; font-family:var(--font-body); font-weight:700; margin-top:2px;">👑
-        EDUCATOR CONSOLE</span></a>
+        EDUCATOR CONSOLE</span></span>
+      <span class="brand-compact" aria-hidden="true">S<span>S</span></span>
+    </a>
 
     <div class="sidebar-section-label" style="margin-top:16px;">Admin Navigation</div>
     <nav class="sidebar-nav">
@@ -98,8 +100,15 @@
 
 
     <div class="sidebar-footer" style="margin-top:auto; padding-top:16px; border-top:1px solid rgba(86,84,73,0.3);">
-      <a href="{{ url_for('admin_logout') }}" class="btn-ghost logout-btn"
-        style="display:block; text-align:center; color:#ff5252; border-color:rgba(255,82,82,0.3);">🚪 Admin Logout</a>
+      <a href="{{ url_for('admin_logout') }}" class="btn-ghost logout-btn" title="Admin Logout" aria-label="Admin Logout"
+        style="color:#ff5252; border-color:rgba(255,82,82,0.3);">
+        <svg class="nav-icon logout-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+          <polyline points="16 17 21 12 16 7"></polyline>
+          <line x1="21" y1="12" x2="9" y2="12"></line>
+        </svg>
+        <span class="logout-text">Admin Logout</span>
+      </a>
     </div>
   </aside>
 
