@@ -13,7 +13,7 @@
   <aside class="sidebar">
     <a href="{{ url_for('admin_dashboard') }}" class="brand" title="SkillStack Educator Console" style="text-decoration:none;">
       <span class="brand-full">Skill<span>Stack</span> <span
-        style="font-size:10px; color:var(--primary); display:block; font-family:var(--font-body); font-weight:700; margin-top:2px;">👑
+        style="font-size:10px; color:var(--primary); display:block; font-family:var(--font-body); font-weight:700; margin-top:2px;">◆
         EDUCATOR CONSOLE</span></span>
       <span class="brand-compact" aria-hidden="true">S<span>S</span></span>
     </a>
@@ -122,10 +122,10 @@
       </div>
       <div style="display:flex; gap:10px;">
         <button class="btn-primary" style="padding:9px 16px; font-size:13px; font-weight:700; cursor:pointer;"
-          onclick="exportClassReport()">📊 Export Class CSV</button>
+          onclick="exportClassReport()">Export Class CSV ↗</button>
         <a href="{{ url_for('admin_logout') }}" class="btn-secondary"
-          style="padding:9px 14px; font-size:13px; text-decoration:none; display:inline-block; border-color:rgba(255,82,82,0.4); color:#ff5252;">🚪
-          Admin Logout</a>
+          style="padding:9px 14px; font-size:13px; text-decoration:none; display:inline-block; border-color:rgba(255,82,82,0.4); color:#ff5252;">
+          Admin Logout ↗</a>
       </div>
     </div>
 
@@ -139,12 +139,12 @@
           <button type="button" class="btn-primary scope-btn active" id="btnScopeGlobal"
             onclick="setAdminScope('global', this)"
             style="padding:6px 14px; font-size:12px; font-weight:700; border-radius:6px; cursor:pointer;">
-            🌐 Global Level (All Colleges)
+            Global Level (All Colleges)
           </button>
           <button type="button" class="btn-secondary scope-btn" id="btnScopeCollege"
             onclick="setAdminScope('college', this)"
             style="padding:6px 14px; font-size:12px; font-weight:700; border-radius:6px; cursor:pointer;">
-            🎓 College-Wise Breakdown
+            College-Wise Breakdown
           </button>
         </div>
       </div>
@@ -154,13 +154,13 @@
         <label style="font-size:12px; color:var(--muted); font-weight:600;">Institution Filter:</label>
         <select id="collegeFilterSelect" onchange="filterByCollege(this.value)"
           style="padding:7px 12px; background:rgba(20,21,16,0.9); border:1px solid rgba(216,207,188,0.3); border-radius:8px; color:var(--ink); font-size:12.5px; cursor:pointer; font-weight:600;">
-          <option value="all">🌐 All Institutions (Global View)</option>
-          <option value="IMS Engineering College">🎓 IMS Engineering College</option>
-          <option value="IIT Delhi">🎓 IIT Delhi</option>
-          <option value="DTU">🎓 DTU (Delhi Technological Univ)</option>
-          <option value="NSUT">🎓 NSUT</option>
-          <option value="IIIT Hyderabad">🎓 IIIT Hyderabad</option>
-          <option value="NIT Trichy">🎓 NIT Trichy</option>
+          <option value="all">All Institutions (Global View)</option>
+          <option value="IMS Engineering College">IMS Engineering College</option>
+          <option value="IIT Delhi">IIT Delhi</option>
+          <option value="DTU">DTU (Delhi Technological Univ)</option>
+          <option value="NSUT">NSUT</option>
+          <option value="IIIT Hyderabad">IIIT Hyderabad</option>
+          <option value="NIT Trichy">NIT Trichy</option>
         </select>
       </div>
     </div>
@@ -194,12 +194,12 @@
       <div
         style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:12px;">
         <div>
-          <h2 style="margin:0; font-size:16px; color:var(--ink);">🎓 Registered Student Roster & Live Matrix Audit</h2>
+          <h2 style="margin:0; font-size:16px; color:var(--ink);">Registered Student Roster & Live Matrix Audit</h2>
           <p style="margin:2px 0 0 0; font-size:12px; color:var(--muted);">Click "Inspect Student" to view individual
             topic breakdowns & platform links</p>
         </div>
         <input type="text" id="adminSearchInput" onkeyup="filterStudents()"
-          placeholder="🔍 Filter student name, handle, or college..."
+          placeholder="Filter student name, handle, or college..."
           style="padding:8px 14px; background:rgba(35,36,28,0.8); border:1px solid rgba(216,207,188,0.25); border-radius:8px; color:var(--ink); font-size:12.5px; width:280px;">
       </div>
 
@@ -288,7 +288,7 @@
     <div id="tabClassAnalytics" class="panel" style="display:none;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
         <div>
-          <h2 style="margin:0; font-size:16px; color:var(--ink);">📈 Institution Problem-Solving Velocity & Topic
+          <h2 style="margin:0; font-size:16px; color:var(--ink);">Institution Problem-Solving Velocity & Topic
             Breakdown</h2>
           <p style="margin:2px 0 0 0; font-size:12px; color:var(--muted);">Aggregate submission trends and DSA topic
             strength across all enrolled students</p>
@@ -345,7 +345,7 @@
           <div style="height:8px; background:rgba(20,21,16,0.6); border-radius:4px; overflow:hidden;">
             <div style="width:{{ class_topics.DP.pct + class_topics.Trees.pct }}%; height:100%; background:#ff5252;"></div>
           </div>
-          <span style="font-size:11px; color:#ff5252; margin-top:6px; display:block;">⚠️ Recommended Focus: Subproblem memoization & tree traversals</span>
+          <span style="font-size:11px; color:#ff5252; margin-top:6px; display:block;">! Recommended Focus: Subproblem memoization & tree traversals</span>
         </div>
 
       </div>
@@ -635,7 +635,7 @@
   <div class="modal-box" style="max-width:760px;">
     <div class="modal-header">
       <div class="modal-title-wrap">
-        <div class="modal-plat-icon" style="background:rgba(57, 211, 83, 0.2); color:#39d353;">📊</div>
+        <div class="modal-plat-icon" style="background:rgba(57, 211, 83, 0.2); color:#39d353;">◆</div>
         <div>
           <h3 style="margin:0; font-size:16px; color:var(--ink);" id="inspName">Student Progress Audit & Analytics</h3>
           <p style="margin:0; font-size:12px; color:var(--muted);" id="inspEmail">Detailed platform-wise breakdown & live progress charts</p>
@@ -658,7 +658,7 @@
         </div>
         <div>
           <div style="font-size:10.5px; color:var(--muted);">Active Streak</div>
-          <div style="font-size:16px; font-weight:800; color:#39d353;" id="inspStreak">0 Days 🔥</div>
+          <div style="font-size:16px; font-weight:800; color:#39d353;" id="inspStreak">0 Days</div>
         </div>
         <div>
           <div style="font-size:10.5px; color:var(--muted);">Institution</div>
@@ -668,7 +668,7 @@
 
       <!-- Platform-wise Solved Breakdown Section -->
       <h4 style="margin:0 0 8px 0; font-size:13px; color:#D8CFBC; display:flex; align-items:center; gap:6px;">
-        <span>🌐 Platform-wise Solved Questions Breakdown</span>
+        <span>Platform-wise Solved Questions Breakdown</span>
       </h4>
       <div id="inspPlatformsGrid" style="display:grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap:10px; margin-bottom:20px;">
         <!-- Dynamically rendered platform mini cards -->
@@ -676,7 +676,7 @@
 
       <!-- Live Student Analytics Charts -->
       <h4 style="margin:0 0 10px 0; font-size:13px; color:#D8CFBC; display:flex; align-items:center; gap:6px;">
-        <span>📈 Student Analytics & Difficulty Distribution</span>
+        <span>Student Analytics & Difficulty Distribution</span>
       </h4>
       <div style="display:grid; grid-template-columns: 1.4fr 1fr; gap:14px; background:rgba(20,21,16,0.6); border:1px solid rgba(86,84,73,0.3); border-radius:10px; padding:14px;">
         <div>
@@ -809,7 +809,7 @@
       document.getElementById('inspCollege').textContent = studentData.college || 'IMS Engineering College';
       document.getElementById('inspSolved').textContent = studentData.solved || 0;
       document.getElementById('inspRating').textContent = studentData.rating || 'Active';
-      document.getElementById('inspStreak').textContent = (studentData.streak || 42) + ' Days 🔥';
+      document.getElementById('inspStreak').textContent = (studentData.streak || 42) + ' Days';
 
       const pContainer = document.getElementById('inspPlatformsGrid');
       if (pContainer) {

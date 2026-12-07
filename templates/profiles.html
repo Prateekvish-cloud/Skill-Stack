@@ -11,7 +11,7 @@
         <p class="dash-sub" style="margin-top:4px;">Link your competitive coding and version control handles to automatically sync stats and badges.</p>
       </div>
       <div style="display:flex; gap:10px;">
-        <button class="btn-secondary" id="syncAllBtn" style="padding:9px 16px; font-size:13.5px;" onclick="syncAllPlatforms()">⚡ Sync All Platforms</button>
+        <button class="btn-secondary" id="syncAllBtn" style="padding:9px 16px; font-size:13.5px;" onclick="syncAllPlatforms()">↻ Sync All Platforms</button>
         <button class="btn-primary" style="padding:9px 18px; font-size:13.5px;" onclick="openConnectModal()">+ Connect Platform</button>
       </div>
     </div>
@@ -104,7 +104,7 @@
       <div class="modal-footer">
         <button type="button" class="btn-ghost" onclick="closeConnectModal()" style="padding:8px 16px; font-size:13px;">Cancel</button>
         <button type="submit" class="btn-primary" id="modalSubmitBtn" style="padding:8px 20px; font-size:13px;">
-          <span id="btnText">Connect & Sync ⚡</span>
+          <span id="btnText">Connect & Sync ↗</span>
         </button>
       </div>
     </form>
@@ -207,7 +207,7 @@
       statusMsg.textContent = err.message;
     } finally {
       submitBtn.disabled = false;
-      btnText.textContent = 'Connect & Sync ⚡';
+      btnText.textContent = 'Connect & Sync ↗';
     }
   }
 
@@ -227,7 +227,7 @@
     };
 
     btn.disabled = true;
-    btnText.innerHTML = '⚡ Fetching Live Profiles...';
+    btnText.innerHTML = '↻ Fetching Live Profiles...';
     statusMsg.style.display = 'none';
 
     try {
@@ -254,7 +254,7 @@
       statusMsg.style.border = '1px solid rgba(224, 80, 90, 0.3)';
       statusMsg.textContent = err.message;
       btn.disabled = false;
-      btnText.textContent = 'Save & Sync All Handles ⚡';
+      btnText.textContent = 'Save & Sync All Handles ↗';
     }
   }
 
@@ -263,7 +263,7 @@
     if (!btn) return;
     btn.disabled = true;
     const oldText = btn.innerHTML;
-    btn.innerHTML = '⚡ Syncing All...';
+    btn.innerHTML = '↻ Syncing All...';
 
     try {
       const res = await fetch('/api/sync-stats', { method: 'POST' });

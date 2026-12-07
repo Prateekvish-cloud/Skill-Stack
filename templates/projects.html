@@ -24,7 +24,7 @@
         <div>
           <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
             <h3 style="font-family:var(--font-display); font-size:17px; margin:0;">{{ proj.title }}</h3>
-            <span style="font-size:13px; color:#ffcc00; font-weight:600;">⭐ {{ proj.stars }}</span>
+            <span style="font-size:13px; color:#ffcc00; font-weight:600;">★ {{ proj.stars }}</span>
           </div>
           <p style="font-size:13px; color:var(--muted); line-height:1.5; margin-bottom:14px;">{{ proj.description }}</p>
         </div>
@@ -40,7 +40,7 @@
             <a href="{{ proj.repo_url }}" target="_blank" class="btn-secondary" style="flex:1; text-align:center; font-size:12px; padding:6px 0;">GitHub ↗</a>
             {% endif %}
             {% if proj.demo_url %}
-            <a href="{{ proj.demo_url }}" target="_blank" class="btn-primary" style="flex:1; text-align:center; font-size:12px; padding:6px 0;">Live Demo ⚡</a>
+            <a href="{{ proj.demo_url }}" target="_blank" class="btn-primary" style="flex:1; text-align:center; font-size:12px; padding:6px 0;">Live Demo ↗</a>
             {% endif %}
             <button class="btn-ghost" style="color:#e0505a; padding:6px 10px; font-size:12px;" onclick="deleteProject({{ proj.id }})" title="Delete Project">&times;</button>
           </div>
@@ -48,7 +48,7 @@
       </div>
       {% else %}
       <div style="grid-column: span 3; padding:40px; text-align:center; background:rgba(30,31,25,0.4); border:1px dashed rgba(216,207,188,0.25); border-radius:12px; color:var(--muted); font-size:13.5px;">
-        <div style="font-size:36px; margin-bottom:12px;">🐙</div>
+        <div style="font-size:36px; margin-bottom:12px;">◈</div>
         <div style="font-weight:600; color:var(--ink); margin-bottom:6px;">No projects added yet</div>
         <div>Click <strong>Import from GitHub</strong> to fetch your repositories, or <strong>+ Add Manually</strong>.</div>
       </div>
@@ -78,12 +78,12 @@
     <div style="padding:12px 20px; background:rgba(30,31,25,0.6); border-bottom:1px solid var(--border); flex-shrink:0; display:flex; gap:10px; align-items:center;">
       <div style="font-size:13px; color:var(--muted); font-weight:600; flex-shrink:0;">github.com/</div>
       <input type="text" id="ghHandleInput" class="modal-input" placeholder="enter GitHub username..." style="margin:0; flex:1; padding:7px 12px; font-size:13px;" onkeypress="if(event.key==='Enter') fetchGhRepos()">
-      <button type="button" class="btn-primary" onclick="fetchGhRepos()" style="padding:7px 14px; font-size:12.5px; flex-shrink:0;">Fetch Repos ⚡</button>
+      <button type="button" class="btn-primary" onclick="fetchGhRepos()" style="padding:7px 14px; font-size:12.5px; flex-shrink:0;">Fetch Repos ↗</button>
     </div>
 
     <!-- Search & Select All Bar -->
     <div id="ghRepoControls" style="display:none; padding:10px 20px; border-bottom:1px solid var(--border); flex-shrink:0; gap:10px; align-items:center; justify-content:space-between;">
-      <input type="text" id="ghRepoSearch" class="modal-input" placeholder="🔍 Filter fetched repos..." oninput="filterGhRepos()" style="margin:0; flex:1; padding:6px 12px; font-size:12.5px;">
+      <input type="text" id="ghRepoSearch" class="modal-input" placeholder="Filter fetched repos..." oninput="filterGhRepos()" style="margin:0; flex:1; padding:6px 12px; font-size:12.5px;">
       <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted); cursor:pointer; flex-shrink:0; white-space:nowrap;">
         <input type="checkbox" id="ghSelectAll" onchange="toggleSelectAll(this.checked)" style="width:15px; height:15px; accent-color:#D8CFBC;"> Select All
       </label>
@@ -92,7 +92,7 @@
     <!-- Repo List Area -->
     <div id="ghRepoList" style="overflow-y:auto; flex:1; padding:12px 20px; min-height:220px;">
       <div id="ghLoadingState" style="padding:40px; text-align:center; color:var(--muted);">
-        <div style="font-size:28px; margin-bottom:12px;">🐙</div>
+        <div style="font-size:28px; margin-bottom:12px;">◈</div>
         <div style="font-size:13px;">Enter a GitHub username above or click <strong>Fetch Repos</strong>.</div>
       </div>
     </div>
@@ -102,7 +102,7 @@
       <div style="display:flex; gap:8px;">
         <button type="button" class="btn-ghost" onclick="closeGithubImportModal()" style="padding:8px 16px; font-size:13px;">Cancel</button>
         <button type="button" class="btn-primary" id="ghImportBtn" onclick="importSelectedRepos()" style="padding:8px 20px; font-size:13px;" disabled>
-          <span id="ghImportBtnText">Import Selected ⚡</span>
+          <span id="ghImportBtnText">Import Selected ↗</span>
         </button>
       </div>
     </div>
@@ -114,7 +114,7 @@
   <div class="modal-box" style="max-width:500px;">
     <div class="modal-header">
       <div class="modal-title-wrap">
-        <div class="modal-plat-icon" style="background:rgba(216,207,188,0.2); color:#D8CFBC;">🚀</div>
+        <div class="modal-plat-icon" style="background:rgba(216,207,188,0.2); color:#D8CFBC;">◆</div>
         <div>
           <h3 style="margin:0; font-size:16px; color:var(--ink);">Add New Project</h3>
           <p style="margin:0; font-size:12px; color:var(--muted);">Showcase your work on your SkillStack portfolio</p>
@@ -156,7 +156,7 @@
       <div class="modal-footer">
         <button type="button" class="btn-ghost" onclick="closeAddProjectModal()" style="padding:8px 16px; font-size:13px;">Cancel</button>
         <button type="submit" class="btn-primary" id="projSubmitBtn" style="padding:8px 20px; font-size:13px;">
-          <span id="projBtnText">+ Add to Portfolio ⚡</span>
+          <span id="projBtnText">+ Add to Portfolio ↗</span>
         </button>
       </div>
     </form>
@@ -199,7 +199,7 @@
         setTimeout(() => { closeAddProjectModal(); location.reload(); }, 1200);
       } else { throw new Error(data.error || 'Failed to add project.'); }
     } catch (err) { showStatus(statusMsg, err.message, 'error'); }
-    finally { submitBtn.disabled = false; btnText.textContent = '+ Add to Portfolio ⚡'; }
+    finally { submitBtn.disabled = false; btnText.textContent = '+ Add to Portfolio ↗'; }
   }
 
   // ─── GitHub Import Modal ──────────────────────────────────────────
@@ -228,7 +228,7 @@
     document.getElementById('ghImportBtn').disabled = true;
     document.getElementById('ghSelectedCount').textContent = '0 repos selected';
     document.getElementById('ghLoadingState').style.display = 'block';
-    document.getElementById('ghLoadingState').innerHTML = '<div style="font-size:28px;margin-bottom:12px;">🐙</div><div style="font-size:13px;">Connecting to GitHub API...</div>';
+    document.getElementById('ghLoadingState').innerHTML = '<div style="font-size:28px;margin-bottom:12px;">◈</div><div style="font-size:13px;">Connecting to GitHub API...</div>';
 
     try {
       let endpoint = '/api/github-repos';
@@ -241,9 +241,9 @@
       if (!data.success) {
         document.getElementById('ghLoadingState').style.display = 'block';
         document.getElementById('ghLoadingState').innerHTML = `
-          <div style="font-size:28px;margin-bottom:12px;">⚠️</div>
+          <div style="font-size:28px;margin-bottom:12px;">!</div>
           <div style="font-size:13px;color:#e0505a;font-weight:600;margin-bottom:8px;">${escHtml(data.error)}</div>
-          <div style="font-size:12px;color:var(--muted);">Type your GitHub username in the input box above and click <strong>Fetch Repos ⚡</strong></div>`;
+          <div style="font-size:12px;color:var(--muted);">Type your GitHub username in the input box above and click <strong>Fetch Repos ↗</strong></div>`;
         return;
       }
 
@@ -277,8 +277,8 @@
           </div>
           <div style="font-size:12px;color:var(--muted);margin-bottom:6px;line-height:1.4;">${escHtml(r.description || 'No description provided.')}</div>
           <div style="display:flex;gap:14px;font-size:11.5px;color:var(--muted);">
-            <span>⭐ ${r.stars}</span>
-            <span>🍴 ${r.forks}</span>
+            <span>★ ${r.stars}</span>
+            <span>${r.forks} Forks</span>
             ${r.topics.slice(0,3).map(t => `<span style="background:rgba(216,207,188,0.08);padding:1px 6px;border-radius:4px;">${escHtml(t)}</span>`).join('')}
           </div>
         </div>
@@ -330,14 +330,14 @@
         closeGithubImportModal();
         const toast = document.createElement('div');
         toast.style.cssText = 'position:fixed;bottom:24px;right:24px;background:#39d353;color:#12130e;padding:12px 20px;border-radius:10px;font-weight:700;font-size:13px;z-index:9999;box-shadow:0 10px 25px rgba(0,0,0,0.4);';
-        toast.textContent = '✅ ' + data.message;
+        toast.textContent = '✓ ' + data.message;
         document.body.appendChild(toast);
         setTimeout(() => { toast.remove(); location.reload(); }, 1800);
       } else { throw new Error(data.error || 'Import failed.'); }
     } catch (err) {
       alert('Import error: ' + err.message);
       btn.disabled = false;
-      btnText.textContent = 'Import Selected ⚡';
+      btnText.textContent = 'Import Selected ↗';
     }
   }
 

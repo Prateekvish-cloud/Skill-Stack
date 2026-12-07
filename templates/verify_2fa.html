@@ -14,7 +14,7 @@
     </div>
 
     <div style="width:48px; height:48px; border-radius:14px; background:rgba(255,167,38,0.14); border:1px solid rgba(255,167,38,0.35); display:flex; align-items:center; justify-content:center; font-size:22px; margin-bottom:12px;">
-      ✉️
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffa726" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
     </div>
 
     {% if verified_tab_only %}
@@ -87,7 +87,7 @@
     <form method="POST" action="{{ url_for('verify_2fa') }}" style="margin-top:10px;">
       <input type="hidden" name="action" value="resend" />
       <button type="submit" style="width:100%; background:rgba(216,207,188,0.08); border:1px solid rgba(216,207,188,0.22); color:var(--ink); padding:9px; border-radius:10px; font-size:12px; font-weight:600; cursor:pointer;">
-        ✉️ Resend Verification Mail
+        ↻ Resend Verification Mail
       </button>
     </form>
 

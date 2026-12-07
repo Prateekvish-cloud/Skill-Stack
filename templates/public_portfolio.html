@@ -100,13 +100,13 @@
   <!-- Top Public Bar -->
   <nav class="public-nav">
     <a href="/" class="public-logo">
-      <div class="public-logo-icon">⚡</div>
+      <div class="public-logo-icon">◆</div>
       <span>SkillStack</span>
       <span style="font-size: 11px; background: rgba(216, 207, 188, 0.15); border: 1px solid rgba(216, 207, 188, 0.3); padding: 2px 8px; border-radius: 12px; font-weight: 600; color: #D8CFBC;">Public Portfolio</span>
     </a>
     <div style="display:flex; gap: 10px; align-items:center;">
       <button onclick="copyPortfolioLink()" class="btn-primary" style="padding: 8px 16px; font-size: 12.5px; border-radius: 10px; cursor: pointer;">
-        📋 Share Portfolio
+        Share Portfolio ↗
       </button>
       {% if not session.user_id %}
       <a href="/signup" class="btn-ghost" style="padding: 8px 14px; font-size: 12.5px; text-decoration: none;">Create Your Portfolio ↗</a>
@@ -142,9 +142,9 @@
             </p>
 
             <div style="display:flex; gap: 12px; margin-bottom: 10px; font-size: 12px; color: var(--muted); flex-wrap:wrap;">
-              <span>🏫 {{ profile_user.college }}</span>
+              <span>◆ {{ profile_user.college }}</span>
               <span>•</span>
-              <span>📍 {{ profile_user.location }}</span>
+              <span>● {{ profile_user.location }}</span>
             </div>
 
             <p style="color: var(--muted); margin: 0 0 14px; font-size: 13px; max-width: 620px; line-height: 1.5; background: rgba(18, 19, 14, 0.5); border-left: 3px solid #D8CFBC; padding: 8px 12px; border-radius: 0 8px 8px 0;">
@@ -154,19 +154,19 @@
             <!-- Social Links & Handle Quick Action Pills -->
             <div style="display:flex; gap: 8px; flex-wrap:wrap; align-items:center;">
               {% if profile_user.github_url and profile_user.github_url != 'https://github.com' %}
-              <a href="{{ profile_user.github_url }}" target="_blank" class="tag-pill" style="font-size: 12px; font-weight:700; padding:5px 12px; text-decoration:none; color:#D8CFBC; background:rgba(216,207,188,0.18); border:1px solid rgba(216,207,188,0.4);">🐙 GitHub Profile ↗</a>
+              <a href="{{ profile_user.github_url }}" target="_blank" class="tag-pill" style="font-size: 12px; font-weight:700; padding:5px 12px; text-decoration:none; color:#D8CFBC; background:rgba(216,207,188,0.18); border:1px solid rgba(216,207,188,0.4);">GitHub Profile ↗</a>
               {% else %}
-              <a href="{{ profile_user.github_url }}" target="_blank" class="tag-pill" style="font-size: 11px; text-decoration:none; color:#D8CFBC; background:rgba(216,207,188,0.1); border-color:rgba(216,207,188,0.25);">🐙 GitHub ↗</a>
+              <a href="{{ profile_user.github_url }}" target="_blank" class="tag-pill" style="font-size: 11px; text-decoration:none; color:#D8CFBC; background:rgba(216,207,188,0.1); border-color:rgba(216,207,188,0.25);">GitHub ↗</a>
               {% endif %}
 
               {% if profile_user.linkedin_url and profile_user.linkedin_url != 'https://linkedin.com' %}
-              <a href="{{ profile_user.linkedin_url }}" target="_blank" class="tag-pill" style="font-size: 12px; font-weight:700; padding:5px 12px; text-decoration:none; color:#0077b5; background:rgba(0,119,181,0.18); border:1px solid rgba(0,119,181,0.45);">💼 LinkedIn Profile ↗</a>
+              <a href="{{ profile_user.linkedin_url }}" target="_blank" class="tag-pill" style="font-size: 12px; font-weight:700; padding:5px 12px; text-decoration:none; color:#0077b5; background:rgba(0,119,181,0.18); border:1px solid rgba(0,119,181,0.45);">LinkedIn Profile ↗</a>
               {% else %}
-              <a href="{{ profile_user.linkedin_url }}" target="_blank" class="tag-pill" style="font-size: 11px; text-decoration:none; color:#0077b5; background:rgba(0,119,181,0.1); border-color:rgba(0,119,181,0.3);">💼 LinkedIn ↗</a>
+              <a href="{{ profile_user.linkedin_url }}" target="_blank" class="tag-pill" style="font-size: 11px; text-decoration:none; color:#0077b5; background:rgba(0,119,181,0.1); border-color:rgba(0,119,181,0.3);">LinkedIn ↗</a>
               {% endif %}
 
-              <a href="{{ profile_user.gfg_url }}" target="_blank" class="tag-pill" style="font-size: 11px; text-decoration:none; color:#2f8d46; background:rgba(47,141,70,0.1); border-color:rgba(47,141,70,0.3);">🟢 GeeksforGeeks ↗</a>
-              <a href="{{ profile_user.codechef_url }}" target="_blank" class="tag-pill" style="font-size: 11px; text-decoration:none; color:#c9820f; background:rgba(201,130,15,0.1); border-color:rgba(201,130,15,0.3);">⭐ CodeChef ↗</a>
+              <a href="{{ profile_user.gfg_url }}" target="_blank" class="tag-pill" style="font-size: 11px; text-decoration:none; color:#2f8d46; background:rgba(47,141,70,0.1); border-color:rgba(47,141,70,0.3);">● GeeksforGeeks ↗</a>
+              <a href="{{ profile_user.codechef_url }}" target="_blank" class="tag-pill" style="font-size: 11px; text-decoration:none; color:#c9820f; background:rgba(201,130,15,0.1); border-color:rgba(201,130,15,0.3);">★ CodeChef ↗</a>
               <a href="{{ profile_user.codeforces_url }}" target="_blank" class="tag-pill" style="font-size: 11px; text-decoration:none; color:#ffa726; background:rgba(255,167,38,0.1); border-color:rgba(255,167,38,0.3);">CF Codeforces ↗</a>
             </div>
           </div>
@@ -243,7 +243,7 @@
           <div>
             <div class="project-title-row">
               <h3 style="font-size:15px;">{{ proj.title }}</h3>
-              <span class="project-stars">⭐ {{ proj.stars }}</span>
+              <span class="project-stars">★ {{ proj.stars }}</span>
             </div>
             <p class="project-desc" style="font-size:12.5px; margin-bottom:12px;">{{ proj.description }}</p>
           </div>
@@ -275,7 +275,7 @@
         <div class="badge-card" style="border: 1px solid {{ 'rgba(57, 211, 83, 0.45)' if b.is_official else 'rgba(255, 167, 38, 0.4)' }}; background: {{ 'rgba(20, 32, 22, 0.75)' if b.is_official else 'rgba(28, 27, 21, 0.85)' }}; padding: 14px 16px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border-radius: 12px; min-width: 0;">
           <div style="display: flex; align-items: flex-start; gap: 12px; min-width: 0; flex: 1;">
             <div class="badge-icon-box" style="width: 42px; height: 42px; font-size: 20px; flex-shrink: 0; border-radius: 10px; background: {{ 'rgba(57, 211, 83, 0.15)' if b.is_official else 'rgba(216, 207, 188, 0.12)' }}; display: flex; align-items: center; justify-content: center; border: 1px solid {{ 'rgba(57, 211, 83, 0.3)' if b.is_official else 'rgba(216, 207, 188, 0.2)' }};">
-              {{ b.icon if b.icon else '🏆' }}
+              {{ b.icon if b.icon else '★' }}
             </div>
             <div class="badge-info" style="min-width: 0; flex: 1;">
               <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 5px; flex-wrap: wrap;">
@@ -319,7 +319,7 @@
       <h3 style="margin:0 0 6px; font-family:'Outfit',sans-serif; font-size:18px;" id="modalBadgeTitle">Share Milestone</h3>
       <p style="font-size:12px; color:var(--muted); margin:0 0 16px;" id="modalBadgeSub">Verified SkillStack Milestone</p>
       <div style="background:rgba(30,31,25,0.8); border:1px solid rgba(86,84,73,0.4); border-radius:14px; padding:20px; text-align:center; margin-bottom:18px;">
-        <div style="font-size:42px; margin-bottom:8px;" id="modalBadgeIcon">🏆</div>
+        <div style="font-size:42px; margin-bottom:8px;" id="modalBadgeIcon">★</div>
         <div style="font-weight:700; font-size:16px;" id="modalBadgeName">Badge Name</div>
         <div style="font-size:12px; color:var(--muted); margin-top:4px;">SkillStack Verified Achievement</div>
       </div>

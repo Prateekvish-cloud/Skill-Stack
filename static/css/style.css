@@ -1931,14 +1931,14 @@ body {
 }
 
 .faq-question::after {
-    content: "＋";
+    content: "+";
     font-size: 18px;
     color: var(--primary);
     transition: transform 0.2s ease;
 }
 
 .faq-item.active .faq-question::after {
-    content: "－";
+    content: "-";
 }
 
 .faq-answer {

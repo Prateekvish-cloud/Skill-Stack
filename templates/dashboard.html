@@ -11,19 +11,19 @@
       <div class="dash-user-left">
         <div class="dash-avatar-large" style="background:#D8CFBC; color:#1e1f19; font-weight:800; display:flex; align-items:center; justify-content:center; border-radius:50%; width:64px; height:64px; font-size:22px;">{{ user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST') }}</div>
         <div class="dash-user-info">
-          <h2>{{ user_name }} <span class="plat-badge-pill" style="font-size:12px;">{{ 'Knight 🛡️' if stats.problems_solved > 500 else ('Specialist 🟢' if stats.problems_solved > 0 else 'Learner 🌱') }}</span></h2>
+          <h2>{{ user_name }} <span class="plat-badge-pill" style="font-size:12px;">{{ 'Knight ◆' if stats.problems_solved > 500 else ('Specialist ●' if stats.problems_solved > 0 else 'Learner ○') }}</span></h2>
           <p>{{ user_headline if user_headline else 'Student Developer' }}</p>
           <div class="dash-user-meta">
-            {% if user_location %}<span>📍 {{ user_location }}</span>{% endif %}
-            {% if user_college %}<span>🎓 {{ user_college }}</span>{% endif %}
-            <span style="color:#D8CFBC;">🔥 {{ stats.streak_days }} Days Active Streak</span>
+            {% if user_location %}<span>● {{ user_location }}</span>{% endif %}
+            {% if user_college %}<span>◆ {{ user_college }}</span>{% endif %}
+            <span style="color:#D8CFBC;">▲ {{ stats.streak_days }} Days Active Streak</span>
             <a href="{{ url_for('user_profile') }}#security-2fa" style="text-decoration:none; font-size:11.5px; font-weight:700; padding:2px 8px; border-radius:6px; background:{{ 'rgba(57,211,83,0.14)' if (google_connected or (two_factor_enabled and email_service_configured)) else 'rgba(255,167,38,0.14)' }}; border:1px solid {{ 'rgba(57,211,83,0.35)' if (google_connected or (two_factor_enabled and email_service_configured)) else 'rgba(255,167,38,0.35)' }}; color:{{ '#39d353' if (google_connected or (two_factor_enabled and email_service_configured)) else '#ffa726' }};">
               {% if google_connected %}
                 ✓ Google Verified
               {% elif two_factor_enabled and email_service_configured %}
-                📧 Gmail 2-Step On
+                ✓ Gmail 2-Step On
               {% else %}
-                🛡️ Security &amp; Gmail 2SV
+                ◆ Security &amp; Gmail 2SV
               {% endif %}
             </a>
           </div>
@@ -31,7 +31,7 @@
       </div>
       <div class="dash-actions-right">
         <a href="/p/{{ user_name.lower().replace(' ', '') if user_name else 'profile' }}" target="_blank" class="btn-primary" style="padding:9px 16px; font-size:13px; text-decoration:none; display:inline-block;">Public Portfolio ↗</a>
-        <button class="btn-secondary" style="padding:9px 16px; font-size:13px; cursor:pointer;" onclick="openShareModal('Developer Profile', 'SkillStack Developer Milestone', '🏆')">Share</button>
+        <button class="btn-secondary" style="padding:9px 16px; font-size:13px; cursor:pointer;" onclick="openShareModal('Developer Profile', 'SkillStack Developer Milestone', '★')">Share</button>
         <a href="{{ url_for('export_resume') }}" class="btn-secondary" style="padding:9px 16px; font-size:13px; text-decoration:none; display:inline-block;">Export Resume</a>
         <a href="{{ url_for('profiles') }}" class="btn-secondary" style="padding:9px 16px; font-size:13px; text-decoration:none; display:inline-block;">Sync Handles</a>
       </div>
@@ -131,7 +131,7 @@
           </div>
           <div class="stat-card">
             <p class="stat-label">Active Streak</p>
-            <p class="stat-value" style="color:#D8CFBC; text-shadow:0 0 10px rgba(216,207,188,0.3);">{{ stats.streak_days }} Days 🔥</p>
+            <p class="stat-value" style="color:#D8CFBC; text-shadow:0 0 10px rgba(216,207,188,0.3);">{{ stats.streak_days }} Days ▲</p>
           </div>
           <div class="stat-card">
             <p class="stat-label">Unified Score</p>
@@ -177,13 +177,13 @@
               <p class="panel-empty" style="font-size:12px; margin:2px 0 0 0;">Real daily submissions across LeetCode, GitHub & Codeforces</p>
             </div>
             <div style="display:flex; align-items:center; gap:8px;">
-              <span id="streakBadge" style="font-size:12px; color:#39d353; font-weight:700; background:rgba(57,211,83,0.12); padding:4px 12px; border-radius:12px; border:1px solid rgba(57,211,83,0.25);">🔥 Loading...</span>
+              <span id="streakBadge" style="font-size:12px; color:#39d353; font-weight:700; background:rgba(57,211,83,0.12); padding:4px 12px; border-radius:12px; border:1px solid rgba(57,211,83,0.25);">▲ Loading...</span>
             </div>
           </div>
 
           <!-- Interactive Date Inspector Readout -->
           <div id="heatmapActiveDay" style="display:flex; align-items:center; justify-content:space-between; background:rgba(22,27,34,0.7); border:1px solid rgba(216,207,188,0.18); border-radius:6px; padding:6px 12px; margin-bottom:12px; font-size:12px;">
-            <span id="heatDayLabel" style="color:#FFFBF4; font-weight:600;">📅 Hover or click any square to inspect activity</span>
+            <span id="heatDayLabel" style="color:#FFFBF4; font-weight:600;">▸ Hover or click any square to inspect activity</span>
             <span id="heatCountBadge" style="color:#39d353; font-weight:700; background:rgba(57,211,83,0.12); padding:2px 8px; border-radius:8px;">—</span>
           </div>
 
@@ -255,7 +255,7 @@
               <div>
                 <div class="project-title-row">
                   <h3 style="font-size:15px;">{{ proj.title }}</h3>
-                  <span class="project-stars">⭐ {{ proj.stars }}</span>
+                  <span class="project-stars">★ {{ proj.stars }}</span>
                 </div>
                 <p class="project-desc" style="font-size:12.5px; margin-bottom:12px;">{{ proj.description }}</p>
               </div>
@@ -295,7 +295,7 @@
             <div class="badge-card" style="border: 1px solid {{ 'rgba(57, 211, 83, 0.45)' if b.is_official else 'rgba(255, 167, 38, 0.4)' }}; background: {{ 'rgba(20, 32, 22, 0.75)' if b.is_official else 'rgba(28, 27, 21, 0.85)' }}; padding: 14px 16px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border-radius: 12px; min-width: 0;">
               <div style="display: flex; align-items: flex-start; gap: 12px; min-width: 0; flex: 1;">
                 <div class="badge-icon-box" style="width: 42px; height: 42px; font-size: 20px; flex-shrink: 0; border-radius: 10px; background: {{ 'rgba(57, 211, 83, 0.15)' if b.is_official else 'rgba(255, 167, 38, 0.12)' }}; display: flex; align-items: center; justify-content: center; border: 1px solid {{ 'rgba(57, 211, 83, 0.3)' if b.is_official else 'rgba(255, 167, 38, 0.25)' }};">
-                  {{ b.icon or '🏆' }}
+                  {{ b.icon or '★' }}
                 </div>
                 <div class="badge-info" style="min-width: 0; flex: 1;">
                   <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 5px; flex-wrap: wrap;">
@@ -381,7 +381,7 @@
                 </div>
 
                 <div class="holo-foot-row">
-                  <span>🔥 {{ stats.streak_days }}d Active Streak</span>
+                  <span>▲ {{ stats.streak_days }}d Active Streak</span>
                   <span>Hover to tilt • Click Flip</span>
                 </div>
               </div>
@@ -404,7 +404,7 @@
                 </div>
 
                 <div class="holo-qr-actions">
-                  <button type="button" class="btn-secondary" id="copyHoloLinkBtn" onclick="copyHoloPortfolioUrl()" style="flex:1; padding:7px 10px; font-size:11.5px; cursor:pointer;">📋 Copy Link</button>
+                  <button type="button" class="btn-secondary" id="copyHoloLinkBtn" onclick="copyHoloPortfolioUrl()" style="flex:1; padding:7px 10px; font-size:11.5px; cursor:pointer;">Copy Link</button>
                   <a href="/p/{{ user_name.lower().replace(' ', '') if user_name else 'profile' }}" target="_blank" id="openHoloPortfolioLink" class="btn-primary" style="flex:1; text-align:center; padding:7px 10px; font-size:11.5px; text-decoration:none;">Open Portfolio ↗</a>
                 </div>
               </div>
@@ -419,7 +419,7 @@
               <h2 style="margin:0;">Platform Constellation</h2>
               <p style="margin:2px 0 0; font-size:11.5px; color:var(--muted);">Planet size scales with solved count</p>
             </div>
-            <button type="button" id="constellationToggleBtn" class="holo-flip-btn" onclick="toggleConstellationMotion()" title="Pause or resume orbit">⏸ Pause</button>
+            <button type="button" id="constellationToggleBtn" class="holo-flip-btn" onclick="toggleConstellationMotion()" title="Pause or resume orbit">|| Pause</button>
           </div>
 
           <div class="constellation-stage">
@@ -474,7 +474,7 @@
               <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; color:var(--muted);">
                 <span>{{ c.date }}</span>
                 <div style="display:flex; gap:6px;">
-                  <button class="btn-ghost reminder-btn" data-cid="{{ c.id }}" onclick="toggleReminder(this, '{{ c.id }}')" style="padding:3px 8px; font-size:10.5px;">⏰ Remind Me</button>
+                  <button class="btn-ghost reminder-btn" data-cid="{{ c.id }}" onclick="toggleReminder(this, '{{ c.id }}')" style="padding:3px 8px; font-size:10.5px;">Remind Me</button>
                   <a href="{{ c.url }}" target="_blank" style="color:#D8CFBC; text-decoration:none; font-weight:600;">Register ↗</a>
                 </div>
               </div>
@@ -513,7 +513,7 @@
               {% endfor %}
               {% if connected_count == 0 %}
               <div class="activity-feed-item">
-                <div class="activity-icon-box">⚡</div>
+                <div class="activity-icon-box">◈</div>
                 <div class="activity-details">
                   <div class="activity-title">No platform sync logs yet</div>
                   <div class="activity-meta">Connect a handle under Platforms to track activity</div>
@@ -569,7 +569,7 @@
       <div class="modal-footer">
         <button type="button" class="btn-ghost" onclick="closeConnectModal()" style="padding:8px 16px; font-size:13px;">Cancel</button>
         <button type="submit" class="btn-primary" id="modalSubmitBtn" style="padding:8px 20px; font-size:13px;">
-          <span id="btnText">Connect & Sync ⚡</span>
+          <span id="btnText">Connect & Sync ↗</span>
         </button>
       </div>
     </form>
@@ -580,7 +580,7 @@
   <div class="modal-box" style="max-width:500px;">
     <div class="modal-header">
       <div class="modal-title-wrap">
-        <div class="modal-plat-icon" style="background:rgba(216,207,188,0.2); color:#D8CFBC;">🚀</div>
+        <div class="modal-plat-icon" style="background:rgba(216,207,188,0.2); color:#D8CFBC;">◆</div>
         <div>
           <h3 style="margin:0; font-size:16px; color:var(--ink);">Add New Project</h3>
           <p style="margin:0; font-size:12px; color:var(--muted);">Add manually or <a href="{{ url_for('projects') }}" style="color:#ffa726; text-decoration:none; font-weight:600;">import from GitHub ↗</a></p>
@@ -622,7 +622,7 @@
       <div class="modal-footer">
         <button type="button" class="btn-ghost" onclick="closeAddProjectModal()" style="padding:8px 16px; font-size:13px;">Cancel</button>
         <button type="submit" class="btn-primary" id="projSubmitBtn" style="padding:8px 20px; font-size:13px;">
-          <span id="projBtnText">+ Add to Portfolio ⚡</span>
+          <span id="projBtnText">+ Add to Portfolio ↗</span>
         </button>
       </div>
     </form>
@@ -688,7 +688,7 @@
       statusMsg.textContent = err.message;
     } finally {
       submitBtn.disabled = false;
-      btnText.textContent = '+ Add to Portfolio ⚡';
+      btnText.textContent = '+ Add to Portfolio ↗';
     }
   }
   // Platform Configs for Modal
@@ -785,7 +785,7 @@
       statusMsg.textContent = err.message;
     } finally {
       submitBtn.disabled = false;
-      btnText.textContent = 'Connect & Sync ⚡';
+      btnText.textContent = 'Connect & Sync ↗';
     }
   }
 
@@ -858,7 +858,7 @@
 
       function setDefaultInspector() {
         if (heatDayLabel) {
-          heatDayLabel.innerHTML = `📅 <strong>Today: ${today.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</strong>`;
+          heatDayLabel.innerHTML = `▸ <strong>Today: ${today.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</strong>`;
         }
         if (heatCountBadge) {
           heatCountBadge.textContent = `${todayCount} submission${todayCount !== 1 ? 's' : ''}`;
@@ -884,11 +884,11 @@
 
         // Live inspector updates on hover and click
         cell.addEventListener('mouseenter', () => {
-          if (heatDayLabel) heatDayLabel.innerHTML = `📅 <strong>${label}</strong>`;
+          if (heatDayLabel) heatDayLabel.innerHTML = `▸ <strong>${label}</strong>`;
           if (heatCountBadge) heatCountBadge.textContent = isFuture ? 'Upcoming' : `${count} submission${count !== 1 ? 's' : ''}`;
         });
         cell.addEventListener('click', () => {
-          if (heatDayLabel) heatDayLabel.innerHTML = `📅 <strong>${label}</strong>`;
+          if (heatDayLabel) heatDayLabel.innerHTML = `▸ <strong>${label}</strong>`;
           if (heatCountBadge) heatCountBadge.textContent = isFuture ? 'Upcoming' : `${count} submission${count !== 1 ? 's' : ''}`;
         });
 
@@ -904,19 +904,19 @@
       .then(data => {
         if (data && data.success) {
           buildHeatmap(data.daily);
-          if (streakBadge) streakBadge.textContent = `🔥 ${data.streak} Day${data.streak !== 1 ? 's' : ''}`;
+          if (streakBadge) streakBadge.textContent = `▲ ${data.streak} Day${data.streak !== 1 ? 's' : ''}`;
           if (heatmapTotal) heatmapTotal.textContent = `${data.total} total submissions (LC + GH + CF)`;
         } else {
           // No platforms connected yet
           buildHeatmap({});
-          if (streakBadge) streakBadge.textContent = '🔥 0 Days';
+          if (streakBadge) streakBadge.textContent = '▲ 0 Days';
           if (heatmapTotal) heatmapTotal.textContent = 'Connect platforms to see real data';
         }
       })
       .catch(() => {
         // Fallback: render empty grid
         buildHeatmap({});
-        if (streakBadge) streakBadge.textContent = '🔥 0 Days';
+        if (streakBadge) streakBadge.textContent = '▲ 0 Days';
         if (heatmapTotal) heatmapTotal.textContent = 'Connect platforms to see real data';
       });
   })();
@@ -1019,12 +1019,12 @@
     const saved = JSON.parse(localStorage.getItem('skillstack_reminders') || '{}');
     if (saved[cid]) {
       delete saved[cid];
-      btn.textContent = '⏰ Remind Me';
+      btn.textContent = 'Remind Me';
       btn.style.color = 'var(--muted)';
       btn.style.borderColor = 'rgba(86,84,73,0.4)';
     } else {
       saved[cid] = true;
-      btn.textContent = '✅ Reminder Set';
+      btn.textContent = '✓ Reminder Set';
       btn.style.color = '#39d353';
       btn.style.borderColor = 'rgba(57,211,83,0.4)';
     }
@@ -1036,7 +1036,7 @@
     document.querySelectorAll('.reminder-btn').forEach(btn => {
       const cid = btn.getAttribute('data-cid');
       if (saved[cid]) {
-        btn.textContent = '✅ Reminder Set';
+        btn.textContent = '✓ Reminder Set';
         btn.style.color = '#39d353';
         btn.style.borderColor = 'rgba(57,211,83,0.4)';
       }
@@ -1052,7 +1052,7 @@
     const iconEl = document.getElementById('cardBadgeIcon');
     if (nameEl) nameEl.textContent = activeBadgeName;
     if (subEl) subEl.textContent = badgeSub || 'SkillStack Milestone';
-    if (iconEl) iconEl.textContent = icon || '🏆';
+    if (iconEl) iconEl.textContent = icon || '★';
     
     const modal = document.getElementById('shareBadgeModal');
     if (modal) {
@@ -1069,7 +1069,7 @@
 
   window.shareOnX = function() {
     const currentBase = window.location.origin || 'http://localhost:5000';
-    const text = encodeURIComponent(`I just unlocked the ${activeBadgeName} on SkillStack! ⚡ Check out my coding portfolio: ${currentBase}/dashboard`);
+    const text = encodeURIComponent(`I just unlocked the ${activeBadgeName} on SkillStack! ◈ Check out my coding portfolio: ${currentBase}/dashboard`);
     window.open(`https://twitter.com/intent/tweet?text=${text}`, '_blank');
   };
 
@@ -1084,8 +1084,8 @@
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(shareUrl).then(() => {
         const btn = document.getElementById('btnCopyBadge');
-        if (btn) btn.textContent = '✅ Copied!';
-        setTimeout(() => { if (btn) btn.textContent = '📋 Copy Link'; }, 2000);
+        if (btn) btn.textContent = '✓ Copied!';
+        setTimeout(() => { if (btn) btn.textContent = 'Copy Link'; }, 2000);
       }).catch(() => {
         prompt('Copy your portfolio link:', shareUrl);
       });
@@ -1138,8 +1138,8 @@
       const btn = document.getElementById('copyHoloLinkBtn');
       const finish = () => {
         if (btn) {
-          btn.textContent = '✅ Copied!';
-          setTimeout(() => { btn.textContent = '📋 Copy Link'; }, 1800);
+          btn.textContent = '✓ Copied!';
+          setTimeout(() => { btn.textContent = 'Copy Link'; }, 1800);
         }
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1196,7 +1196,7 @@
     let cssWidth = 320;
     let cssHeight = 278;
 
-    if (toggleBtn && isPaused) toggleBtn.textContent = '▶ Play';
+    if (toggleBtn && isPaused) toggleBtn.textContent = '▸ Play';
 
     // Sort connected platforms to inner glowing ring, disconnected to outer ring
     const connectedList = rawPlatforms.filter(p => p.connected);
@@ -1270,7 +1270,7 @@
 
     window.toggleConstellationMotion = function() {
       isPaused = !isPaused;
-      if (toggleBtn) toggleBtn.textContent = isPaused ? '▶ Play' : '⏸ Pause';
+      if (toggleBtn) toggleBtn.textContent = isPaused ? '▸ Play' : '|| Pause';
     };
 
     function resizeCanvas() {
@@ -1450,7 +1450,7 @@
   <div class="modal-box" style="max-width:480px;">
     <div class="modal-header">
       <div class="modal-title-wrap">
-        <div class="modal-plat-icon" style="background:rgba(255, 167, 38, 0.2); color:#ffa726;">🏆</div>
+        <div class="modal-plat-icon" style="background:rgba(255, 167, 38, 0.2); color:#ffa726;">★</div>
         <div>
           <h3 style="margin:0; font-size:16px; color:var(--ink);">Share Achievement Card</h3>
           <p style="margin:0; font-size:12px; color:var(--muted);">Showcase your verified SkillStack milestone</p>
@@ -1484,10 +1484,10 @@
 
         <!-- Badge Main Showcase Box -->
         <div style="background:rgba(35,36,28,0.8); border:1px solid rgba(216,207,188,0.25); border-radius:10px; padding:12px 14px; margin-bottom:14px; display:flex; align-items:center; gap:12px;">
-          <div id="cardBadgeIcon" style="font-size:28px; background:rgba(255,167,38,0.15); width:48px; height:48px; border-radius:10px; display:flex; align-items:center; justify-content:center; border:1px solid rgba(255,167,38,0.3);">🛡️</div>
+          <div id="cardBadgeIcon" style="font-size:28px; background:rgba(255,167,38,0.15); width:48px; height:48px; border-radius:10px; display:flex; align-items:center; justify-content:center; border:1px solid rgba(255,167,38,0.3);">◆</div>
           <div>
             <div style="font-size:10.5px; font-weight:700; color:var(--muted); text-transform:uppercase;" id="cardBadgeSub">LeetCode Milestone</div>
-            <div style="font-size:15px; font-weight:800; color:var(--ink);" id="cardBadgeName">Knight 🛡️ Badge</div>
+            <div style="font-size:15px; font-weight:800; color:var(--ink);" id="cardBadgeName">Knight ◆ Badge</div>
             <div style="font-size:10.5px; color:#39d353; margin-top:2px;">Unlocked on SkillStack Matrix</div>
           </div>
         </div>
@@ -1504,16 +1504,16 @@
           </div>
           <div>
             <div style="font-size:9.5px; color:var(--muted);">Streak</div>
-            <div style="font-size:12px; font-weight:700; color:#39d353;">{{ stats.streak_days }} Days 🔥</div>
+            <div style="font-size:12px; font-weight:700; color:#39d353;">{{ stats.streak_days }} Days ▲</div>
           </div>
         </div>
       </div>
     </div>
 
     <div class="modal-footer" style="display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; padding:12px 16px;">
-      <button id="btnShareX" type="button" class="btn-ghost" style="padding:8px; font-size:12px; cursor:pointer;"><span style="color:#1DA1F2;">🐦</span> Share X</button>
-      <button id="btnShareLinkedIn" type="button" class="btn-ghost" style="padding:8px; font-size:12px; cursor:pointer;"><span style="color:#0A66C2;">💼</span> LinkedIn</button>
-      <button id="btnCopyBadge" type="button" class="btn-primary" style="padding:8px; font-size:12px; cursor:pointer;">📋 Copy Link</button>
+      <button id="btnShareX" type="button" class="btn-ghost" style="padding:8px; font-size:12px; cursor:pointer;"><span style="color:#1DA1F2;">X</span> Share X</button>
+      <button id="btnShareLinkedIn" type="button" class="btn-ghost" style="padding:8px; font-size:12px; cursor:pointer;"><span style="color:#0A66C2;font-weight:800;">in</span> LinkedIn</button>
+      <button id="btnCopyBadge" type="button" class="btn-primary" style="padding:8px; font-size:12px; cursor:pointer;">Copy Link</button>
     </div>
   </div>
 </div>

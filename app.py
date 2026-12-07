@@ -325,6 +325,59 @@ def backup_user_state(email, name=None, password_hash=None, college=None, locati
 
 
 
+_LEGACY_BADGE_NAME_MAP = {
+    "Century Club (100+ Solved) \U0001f4af": "Century Club (100+ Solved) \u25c6",
+    "First Step \U0001f3af": "First Step \u2726",
+    "Polyglot Coder \U0001f310": "Polyglot Coder \u25c8",
+    "GFG Specialist \U0001f7e2": "GFG Specialist \u25cf",
+    "CodeChef Active Solver \U0001f468\u200d\U0001f373": "CodeChef Active Solver \u2605",
+    "Master Problem Solver \u26a1": "Master Problem Solver \u25c6",
+    "50-Day Streak \U0001f3c6": "50-Day Streak \u2605",
+    "Open Source Builder \U0001f419": "Open Source Builder \u25c8",
+    "Knight \U0001f6e1\ufe0f": "Knight \u25c6",
+    "Knight \U0001f6e1": "Knight \u25c6",
+    "5\u2605 Coder \u2b50": "5\u2605 Coder \u2605",
+}
+
+_LEGACY_EMOJI_STRIP_RE = re.compile(
+    r"[\U0001F000-\U0001FAFF\u26A0\u26A1\u26E0-\u26FF\u2700-\u270F\u2728\u274C\u2753-\u2757\u2B50\u23E9-\u23FF\uFE0F\u200D]+"
+)
+
+
+def _clean_badge_name(name):
+    if not name:
+        return ""
+    s = str(name)
+    if s in _LEGACY_BADGE_NAME_MAP:
+        return _LEGACY_BADGE_NAME_MAP[s]
+    s = s.replace(" \u2b50", " \u2605").replace(" \U0001f3c6", " \u2605")
+    s = _LEGACY_EMOJI_STRIP_RE.sub("", s)
+    return re.sub(r"\s{2,}", " ", s).strip()
+
+
+def _clean_badge_icon(icon, default="\u2605"):
+    if not icon:
+        return default
+    raw = str(icon).strip()
+    icon_map = {
+        "\U0001f4af": "\u25c6",
+        "\U0001f3af": "\u2726",
+        "\U0001f310": "\u25c8",
+        "\U0001f7e2": "\u25cf",
+        "\U0001f468\u200d\U0001f373": "\u2605",
+        "\u26a1": "\u25c6",
+        "\U0001f3c6": "\u2605",
+        "\U0001f419": "\u25c8",
+        "\U0001f6e1\ufe0f": "\u25c6",
+        "\U0001f6e1": "\u25c6",
+        "\u2b50": "\u2605",
+    }
+    if raw in icon_map:
+        return icon_map[raw]
+    cleaned = _LEGACY_EMOJI_STRIP_RE.sub("", raw).strip()
+    return cleaned or default
+
+
 def init_db_tables():
     """Ensure database tables exist on startup for both MySQL and SQLite."""
     conn = None
@@ -442,7 +495,7 @@ def init_db_tables():
                 CREATE TABLE IF NOT EXISTS custom_badges (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     badge_name TEXT NOT NULL,
-                    badge_icon TEXT DEFAULT '🏆',
+                    badge_icon TEXT DEFAULT '★',
                     description TEXT,
                     created_at TIMESTAMP
                 );
@@ -587,7 +640,7 @@ def init_db_tables():
                 CREATE TABLE IF NOT EXISTS custom_badges (
                     id SERIAL PRIMARY KEY,
                     badge_name VARCHAR(150) NOT NULL,
-                    badge_icon VARCHAR(50) DEFAULT '🏆',
+                    badge_icon VARCHAR(50) DEFAULT '★',
                     description TEXT,
                     created_at TIMESTAMP
                 );
@@ -736,7 +789,7 @@ def init_db_tables():
                 CREATE TABLE IF NOT EXISTS custom_badges (
                     id INT AUTO_INCREMENT PRIMARY KEY,
                     badge_name VARCHAR(150) NOT NULL,
-                    badge_icon VARCHAR(50) DEFAULT '🏆',
+                    badge_icon VARCHAR(50) DEFAULT '★',
                     description TEXT,
                     created_at DATETIME
                 );
@@ -833,12 +886,52 @@ def init_db_tables():
             except Exception:
                 pass
 
-        # Purge legacy fake badges awarded by bugged thresholds
+        # Purge legacy fake badges and migrate legacy emoji badge names safely
         try:
-            cursor.execute("DELETE FROM badges WHERE badge_name IN ('50 Days Badge 2024 🏆', 'Open Source Builder 🐙')")
+            ph = "?" if is_sqlite else "%s"
+            cursor.execute(
+                f"DELETE FROM badges WHERE badge_name IN ({ph}, {ph})",
+                ("50 Days Badge 2024 \U0001f3c6", "Open Source Builder \U0001f419")
+            )
+            cursor.execute("SELECT id, user_id, badge_name FROM badges LIMIT 5000")
+            badge_rows = cursor.fetchall() or []
+            parsed_rows = []
+            already_clean = set()
+            for br in badge_rows:
+                bid = br[0] if isinstance(br, tuple) else br["id"]
+                buid = br[1] if isinstance(br, tuple) else br["user_id"]
+                bname = br[2] if isinstance(br, tuple) else br["badge_name"]
+                clean_bname = _clean_badge_name(bname)
+                parsed_rows.append((bid, buid, bname, clean_bname))
+                if clean_bname == bname:
+                    already_clean.add((buid, clean_bname))
+            for bid, buid, bname, clean_bname in parsed_rows:
+                if clean_bname != bname:
+                    if (buid, clean_bname) in already_clean:
+                        cursor.execute(f"DELETE FROM badges WHERE id = {ph}", (bid,))
+                    else:
+                        cursor.execute(f"UPDATE badges SET badge_name = {ph} WHERE id = {ph}", (clean_bname, bid))
+                        already_clean.add((buid, clean_bname))
+
+            cursor.execute("SELECT id, badge_name, badge_icon FROM custom_badges LIMIT 1000")
+            cb_rows = cursor.fetchall() or []
+            for cb in cb_rows:
+                cbid = cb[0] if isinstance(cb, tuple) else cb["id"]
+                cbname = cb[1] if isinstance(cb, tuple) else cb["badge_name"]
+                cbicon = cb[2] if isinstance(cb, tuple) else cb["badge_icon"]
+                clean_cbname = _clean_badge_name(cbname)
+                clean_cbicon = _clean_badge_icon(cbicon, "\u2605")
+                if clean_cbname != cbname or clean_cbicon != cbicon:
+                    cursor.execute(
+                        f"UPDATE custom_badges SET badge_name = {ph}, badge_icon = {ph} WHERE id = {ph}",
+                        (clean_cbname, clean_cbicon, cbid)
+                    )
             conn.commit()
         except Exception:
-            pass
+            try:
+                conn.rollback()
+            except Exception:
+                pass
 
         # Ensure high-scale indexes exist across all hot lookup columns
         index_ddls = [
@@ -1516,45 +1609,45 @@ def delete_user_project(user_id, project_id):
 
 
 BADGE_REGISTRY = {
-    "Century Club (100+ Solved) 💯": {
+    "Century Club (100+ Solved) ◆": {
         "desc": "Solved 100+ problems across verified coding platforms",
-        "icon": "💯"
+        "icon": "◆"
     },
-    "First Step 🎯": {
+    "First Step ✦": {
         "desc": "Solved your first competitive programming problem",
-        "icon": "🎯"
+        "icon": "✦"
     },
-    "Polyglot Coder 🌐": {
+    "Polyglot Coder ◈": {
         "desc": "Connected 3+ coding platforms to SkillStack",
-        "icon": "🌐"
+        "icon": "◈"
     },
-    "GFG Specialist 🟢": {
+    "GFG Specialist ●": {
         "desc": "Solved 50+ problems on GeeksforGeeks",
-        "icon": "🟢"
+        "icon": "●"
     },
-    "CodeChef Active Solver 👨‍🍳": {
+    "CodeChef Active Solver ★": {
         "desc": "Solved 25+ problems on CodeChef",
-        "icon": "👨‍🍳"
+        "icon": "★"
     },
-    "Master Problem Solver ⚡": {
+    "Master Problem Solver ◆": {
         "desc": "Solved 500+ problems across platforms",
-        "icon": "⚡"
+        "icon": "◆"
     },
-    "50-Day Streak 🏆": {
+    "50-Day Streak ★": {
         "desc": "Maintained 50 consecutive daily streak",
-        "icon": "🏆"
+        "icon": "★"
     },
-    "Open Source Builder 🐙": {
+    "Open Source Builder ◈": {
         "desc": "Published 3+ public repositories/projects",
-        "icon": "🐙"
+        "icon": "◈"
     },
-    "Knight 🛡️": {
+    "Knight ◆": {
         "desc": "LeetCode Contest Rating 1900+",
-        "icon": "🛡️"
+        "icon": "◆"
     },
-    "5★ Coder ⭐": {
+    "5★ Coder ★": {
         "desc": "CodeChef Division 1 Master",
-        "icon": "⭐"
+        "icon": "★"
     }
 }
 
@@ -1571,11 +1664,11 @@ def fetch_hackerrank_badges(username):
                 name = b.get("badge_name")
                 stars = b.get("stars", 1)
                 star_str = "★" * stars
-                b_name = f"HackerRank {name} ({star_str}) ⭐"
+                b_name = f"HackerRank {name} ({star_str}) ★"
                 badges.append({
                     "name": b_name,
                     "desc": f"Earned {stars}-Star badge in {name} on HackerRank",
-                    "icon": "⭐"
+                    "icon": "★"
                 })
     except Exception as e:
         print("Notice fetching HackerRank badges:", e)
@@ -1612,11 +1705,11 @@ def fetch_leetcode_badges(username):
             user_data = (data.get('data') or {}).get('matchedUser') or {}
             lc_badges = user_data.get('badges', []) if isinstance(user_data, dict) else []
             for b in lc_badges:
-                b_name = f"LeetCode {b.get('displayName')} 🏆"
+                b_name = f"LeetCode {_clean_badge_name(b.get('displayName'))} ★"
                 badges.append({
                     "name": b_name,
-                    "desc": f"Official LeetCode achievement badge",
-                    "icon": "🏆"
+                    "desc": "Official LeetCode achievement badge",
+                    "icon": "★"
                 })
     except Exception as e:
         print("Notice fetching LeetCode badges:", e)
@@ -1630,10 +1723,10 @@ def get_user_badges(user_id):
     
     combined = []
     for r in rows:
-        b_name = r["badge_name"]
+        b_name = _clean_badge_name(r["badge_name"])
         info = BADGE_REGISTRY.get(b_name, {})
         desc = info.get("desc")
-        icon = info.get("icon") or "🏆"
+        icon = _clean_badge_icon(info.get("icon"), "★")
         
         is_official = False
         source = "SkillStack Milestone"
@@ -1643,7 +1736,7 @@ def get_user_badges(user_id):
             is_official = True
             source = "Official HackerRank"
             source_platform = "HackerRank"
-            icon = "⭐"
+            icon = "★"
             if not desc or desc == "Verified Achievement":
                 m = re.search(r"HackerRank\s+(.*?)\s*\((★+)\)", b_name)
                 if m:
@@ -1655,7 +1748,7 @@ def get_user_badges(user_id):
             is_official = True
             source = "Official LeetCode"
             source_platform = "LeetCode"
-            icon = "🏆"
+            icon = "★"
             if not desc or desc == "Verified Achievement":
                 desc = "Official LeetCode achievement badge"
         else:
@@ -1673,6 +1766,8 @@ def get_user_badges(user_id):
         })
     if custom_awarded:
         for cb in custom_awarded:
+            cb["name"] = _clean_badge_name(cb.get("name"))
+            cb["icon"] = _clean_badge_icon(cb.get("icon"), "★")
             cb.setdefault("is_official", False)
             cb.setdefault("source", "Campus Award")
             cb.setdefault("source_platform", "Campus")
@@ -1691,17 +1786,17 @@ def _sync_external_badges_bg(user_id, hr_handle, lc_handle):
                 if b_name:
                     discovered.append(b_name)
                     if b_name not in BADGE_REGISTRY:
-                        BADGE_REGISTRY[b_name] = {"desc": hb.get("desc", "Official HackerRank Badge"), "icon": hb.get("icon", "⭐")}
+                        BADGE_REGISTRY[b_name] = {"desc": hb.get("desc", "Official HackerRank Badge"), "icon": _clean_badge_icon(hb.get("icon"), "★")}
         if lc_handle and lc_handle not in ["Add handle", ""]:
             for lb in fetch_leetcode_badges(lc_handle):
                 b_name = lb.get("name")
                 if b_name:
                     discovered.append(b_name)
                     if b_name not in BADGE_REGISTRY:
-                        BADGE_REGISTRY[b_name] = {"desc": lb.get("desc", "Official LeetCode Badge"), "icon": lb.get("icon", "🏆")}
+                        BADGE_REGISTRY[b_name] = {"desc": lb.get("desc", "Official LeetCode Badge"), "icon": _clean_badge_icon(lb.get("icon"), "★")}
         if discovered:
             existing_rows = db_query("SELECT badge_name FROM badges WHERE user_id = %s", (user_id,), fetchall=True) or []
-            existing_names = {r.get("badge_name") for r in existing_rows}
+            existing_names = {_clean_badge_name(r.get("badge_name")) for r in existing_rows}
             now_dt = datetime.utcnow()
             for b_name in dict.fromkeys(discovered):
                 if b_name not in existing_names:
@@ -1721,26 +1816,26 @@ def check_and_award_badges(user_id):
 
     badges_to_award = []
     if total_solved >= 1:
-        badges_to_award.append("First Step 🎯")
+        badges_to_award.append("First Step ✦")
     if total_solved >= 100:
-        badges_to_award.append("Century Club (100+ Solved) 💯")
+        badges_to_award.append("Century Club (100+ Solved) ◆")
     if len(connected) >= 3:
-        badges_to_award.append("Polyglot Coder 🌐")
+        badges_to_award.append("Polyglot Coder ◈")
 
     gfg_profile = next((p for p in connected if p.get("key") in ["geeksforgeeks", "gfg"]), None)
     if gfg_profile and gfg_profile.get("problems_solved", 0) >= 50:
-        badges_to_award.append("GFG Specialist 🟢")
+        badges_to_award.append("GFG Specialist ●")
 
     codechef_profile = next((p for p in connected if p.get("key") == "codechef"), None)
     if codechef_profile and codechef_profile.get("problems_solved", 0) >= 25:
-        badges_to_award.append("CodeChef Active Solver 👨‍🍳")
+        badges_to_award.append("CodeChef Active Solver ★")
 
     if total_solved >= 500:
-        badges_to_award.append("Master Problem Solver ⚡")
+        badges_to_award.append("Master Problem Solver ◆")
     if len(projects) >= 3:
-        badges_to_award.append("Open Source Builder 🐙")
+        badges_to_award.append("Open Source Builder ◈")
     if streak_days >= 50:
-        badges_to_award.append("50-Day Streak 🏆")
+        badges_to_award.append("50-Day Streak ★")
 
     existing_rows = db_query("SELECT badge_name FROM badges WHERE user_id = %s", (user_id,), fetchall=True) or []
     existing_names = {r.get("badge_name") for r in existing_rows}
@@ -3287,7 +3382,7 @@ def dashboard():
             "title": log.get("message", "Profile sync update"),
             "time": log.get("time", "Recently"),
             "color": "#39d353" if "Synced" in log.get("status", "") else "#ffa726",
-            "icon": "⚡"
+            "icon": "◈"
         })
 
     # Ensure solved problems are synced for all connected platforms
@@ -3883,27 +3978,27 @@ def analytics():
         p_rating = p.get("rating")
         k = p["key"]
         if k == "leetcode":
-            plat_label = "⚡ LeetCode"
+            plat_label = "◈ LeetCode"
             c_name = "LeetCode Live Submissions Sync"
             rank_str = f"{solved} Solved"
         elif k in ["geeksforgeeks", "gfg"]:
-            plat_label = "🟢 GFG"
+            plat_label = "● GFG"
             c_name = "GeeksforGeeks Submissions & Score Sync"
             rank_str = p_rating if (p_rating and "Not" not in str(p_rating)) else f"{solved} Solved"
         elif k == "codechef":
-            plat_label = "⭐ CodeChef"
+            plat_label = "★ CodeChef"
             c_name = "CodeChef Recent Submissions Sync"
             rank_str = p_rating if (p_rating and "Not" not in str(p_rating)) else f"{solved} Solved"
         elif k in ["hackerrank", "hr"]:
-            plat_label = "🟩 HackerRank"
+            plat_label = "■ HackerRank"
             c_name = "HackerRank Recent Challenges Sync"
             rank_str = p_rating if (p_rating and "Not" not in str(p_rating)) else f"{solved} Solved"
         elif k in ["codeforces", "cf"]:
-            plat_label = "🔴 Codeforces"
+            plat_label = "◆ Codeforces"
             c_name = "Codeforces Submissions Sync"
             rank_str = p_rating if (p_rating and "Not" not in str(p_rating)) else f"{solved} Solved"
         else:
-            plat_label = f"🌐 {p.get('name', k.upper())}"
+            plat_label = f"◈ {p.get('name', k.upper())}"
             c_name = f"{p.get('name', k.upper())} Submissions Sync"
             rank_str = f"{solved} Solved"
 
@@ -4038,7 +4133,7 @@ def admin_dashboard():
                 }
 
         total_solved = computed_solved if user_cp else int(u.get("total_solved") or 0)
-        badge = "Knight 🛡️" if total_solved >= 500 else ("Specialist 🟢" if total_solved > 0 else "Learner 🌱")
+        badge = "Knight ◆" if total_solved >= 500 else ("Specialist ●" if total_solved > 0 else "Learner ○")
         easy_c = int(total_solved * 0.4) if total_solved > 0 else 0
         med_c = int(total_solved * 0.5) if total_solved > 0 else 0
         hard_c = int(total_solved * 0.1) if total_solved > 0 else 0
@@ -4063,7 +4158,7 @@ def admin_dashboard():
         benchmark_students = [
             {
                 "id": 991,
-                "name": "Ananya Sharma", "email": "ananya@iitd.ac.in", "college": "IIT Delhi", "solved": 1420, "rating": "2,150", "badge": "Guardian 🏆", "streak": 55,
+                "name": "Ananya Sharma", "email": "ananya@iitd.ac.in", "college": "IIT Delhi", "solved": 1420, "rating": "2,150", "badge": "Guardian ★", "streak": 55,
                 "platforms": {
                     "leetcode": {"name": "LeetCode", "handle": "@ananyas", "rating": "2,150", "solved": "680 Solved", "solved_count": 680, "connected": True},
                     "codeforces": {"name": "Codeforces", "handle": "@ananya_cf", "rating": "1,980", "solved": "410 Solved", "solved_count": 410, "connected": True},
@@ -4301,7 +4396,7 @@ def admin_create_badge():
     if not session.get("admin_logged_in"):
         return redirect(url_for("admin_login"))
     badge_name = request.form.get("badge_name", "").strip()
-    badge_icon = request.form.get("badge_icon", "🏆").strip()
+    badge_icon = _clean_badge_icon(request.form.get("badge_icon", "★").strip(), "★")
     description = request.form.get("description", "").strip()
     if badge_name:
         db_query(
@@ -4366,19 +4461,19 @@ def admin_export_placement_dossier():
 
 def _score_to_badge_title(score):
     if score >= 2800:
-        return "Guardian 🏆"
+        return "Guardian ★"
     if score >= 2400:
-        return "Knight 🛡️"
+        return "Knight ◆"
     if score >= 1000:
-        return "5★ Coder ⭐"
+        return "5★ Coder ★"
     if score > 0:
-        return "Active Coder ⚡"
-    return "Learner 🌱"
+        return "Active Coder ◈"
+    return "Learner ○"
 
 
 def get_leaderboard(current_user_id):
     """High-scale O(log N) / cached top-50 leaderboard using Redis Sorted Set or indexed unified_score."""
-    medals = ["🥇", "🥈", "🥉"]
+    medals = ["#1", "#2", "#3"]
 
     # 1. Try O(log N) Redis Sorted Set if enabled and populated
     redis_top, redis_rank = get_redis_leaderboard_top_and_rank(current_user_id, top_n=50)
@@ -4450,9 +4545,9 @@ def get_leaderboard(current_user_id):
 
     if not cached_top:
         return [
-            {"id": 1, "name": "Prateek Vishwakarma", "college": "IMS Engineering College", "solved": 1010, "score_val": 2480, "badge": "Knight 🛡️", "is_me": (current_user_id == 1), "rank": "#2", "medal": "2", "score": "2,480 pts"},
-            {"id": 99, "name": "Ananya Sharma", "college": "IIT Delhi", "solved": 1420, "score_val": 2840, "badge": "Guardian 🏆", "is_me": False, "rank": "#1", "medal": "🥇", "score": "2,840 pts"},
-            {"id": 98, "name": "Rohit Verma", "college": "DTU", "solved": 1280, "score_val": 2610, "badge": "5★ Coder ⭐", "is_me": False, "rank": "#2", "medal": "🥈", "score": "2,610 pts"},
+            {"id": 1, "name": "Prateek Vishwakarma", "college": "IMS Engineering College", "solved": 1010, "score_val": 2480, "badge": "Knight ◆", "is_me": (current_user_id == 1), "rank": "#2", "medal": "2", "score": "2,480 pts"},
+            {"id": 99, "name": "Ananya Sharma", "college": "IIT Delhi", "solved": 1420, "score_val": 2840, "badge": "Guardian ★", "is_me": False, "rank": "#1", "medal": "#1", "score": "2,840 pts"},
+            {"id": 98, "name": "Rohit Verma", "college": "DTU", "solved": 1280, "score_val": 2610, "badge": "5★ Coder ★", "is_me": False, "rank": "#2", "medal": "#2", "score": "2,610 pts"},
         ]
 
     all_users = []
@@ -5457,12 +5552,12 @@ def search_profiles():
         })
 
     demo_profiles = [
-        {"name": "Prateek Vishwakarma", "username": "prateekv", "college": "IMS Engineering College", "solved": 1010, "score": "2,480", "badge": "Knight 🛡️"},
-        {"name": "Ananya Sharma", "username": "ananya", "college": "IIT Delhi", "solved": 1420, "score": "2,840", "badge": "Guardian 🏆"},
-        {"name": "Rohit Verma", "username": "rohitv", "college": "DTU", "solved": 1280, "score": "2,610", "badge": "5★ Coder ⭐"},
-        {"name": "Kavya Patel", "username": "kavyap", "college": "NSUT", "solved": 950, "score": "2,340", "badge": "Specialist 🟢"},
-        {"name": "Aman Gupta", "username": "amang", "college": "IMS Engineering College", "solved": 890, "score": "2,210", "badge": "Knight 🛡️"},
-        {"name": "Gennady Korotkevich", "username": "tourist", "college": "ITMO University", "solved": 3200, "score": "3,980", "badge": "Legendary Grandmaster 👑"}
+        {"name": "Prateek Vishwakarma", "username": "prateekv", "college": "IMS Engineering College", "solved": 1010, "score": "2,480", "badge": "Knight ◆"},
+        {"name": "Ananya Sharma", "username": "ananya", "college": "IIT Delhi", "solved": 1420, "score": "2,840", "badge": "Guardian ★"},
+        {"name": "Rohit Verma", "username": "rohitv", "college": "DTU", "solved": 1280, "score": "2,610", "badge": "5★ Coder ★"},
+        {"name": "Kavya Patel", "username": "kavyap", "college": "NSUT", "solved": 950, "score": "2,340", "badge": "Specialist ●"},
+        {"name": "Aman Gupta", "username": "amang", "college": "IMS Engineering College", "solved": 890, "score": "2,210", "badge": "Knight ◆"},
+        {"name": "Gennady Korotkevich", "username": "tourist", "college": "ITMO University", "solved": 3200, "score": "3,980", "badge": "Legendary Grandmaster ◆"}
     ]
 
     for d in demo_profiles:
@@ -5614,7 +5709,7 @@ def toggle_problem():
         "success": True,
         "problem_id": problem_id,
         "solved": solved,
-        "message": f"Updated problem status to {'Solved ⚡' if solved else 'Unsolved'}!"
+        "message": f"Updated problem status to {'Solved ✓' if solved else 'Unsolved'}!"
     })
 
 

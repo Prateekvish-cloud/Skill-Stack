@@ -23,28 +23,28 @@
 <div id="mobileNavDrawer" class="mobile-nav-drawer">
   <nav class="mobile-drawer-nav">
     <a href="{{ url_for('dashboard') }}" class="mobile-drawer-link {{ 'active' if active_page == 'dashboard' else '' }}">
-      <span>📊 Dashboard</span>
+      <span>▸ Dashboard</span>
     </a>
     <a href="{{ url_for('profiles') }}" class="mobile-drawer-link {{ 'active' if active_page == 'profiles' else '' }}">
-      <span>⚡ Coding Profiles</span>
+      <span>▸ Coding Profiles</span>
     </a>
     <a href="{{ url_for('skills') }}" class="mobile-drawer-link {{ 'active' if active_page == 'skills' else '' }}">
-      <span>🧠 Skills Matrix</span>
+      <span>▸ Skills Matrix</span>
     </a>
     <a href="{{ url_for('projects') }}" class="mobile-drawer-link {{ 'active' if active_page == 'projects' else '' }}">
-      <span>📁 Projects</span>
+      <span>▸ Projects</span>
     </a>
     <a href="{{ url_for('analytics') }}" class="mobile-drawer-link {{ 'active' if active_page == 'analytics' else '' }}">
-      <span>📈 Analytics</span>
+      <span>▸ Analytics</span>
     </a>
     <a href="{{ url_for('leaderboard') }}" class="mobile-drawer-link {{ 'active' if active_page == 'leaderboard' else '' }}">
-      <span>🏆 Leaderboard</span>
+      <span>▸ Leaderboard</span>
     </a>
     <a href="{{ url_for('user_profile') }}" class="mobile-drawer-link {{ 'active' if active_page == 'profile' else '' }}">
-      <span>👤 My Profile</span>
+      <span>▸ My Profile</span>
     </a>
     <a href="/p/{{ user_name.lower().replace(' ', '') if user_name else 'profile' }}" target="_blank" class="mobile-drawer-link">
-      <span>🌐 Public Portfolio ↗</span>
+      <span>▸ Public Portfolio ↗</span>
     </a>
   </nav>
 
@@ -52,7 +52,7 @@
 
   <div style="margin-top:16px; display:flex; flex-direction:column; gap:10px;">
     <a href="{{ url_for('logout') }}" class="btn-primary" style="text-align:center; padding:12px; font-weight:700; background:rgba(229,115,115,0.15); border:1px solid rgba(229,115,115,0.4); color:#ff7979; border-radius:10px;">
-      🚪 Log out
+      Log out ↗
     </a>
 
   </div>
