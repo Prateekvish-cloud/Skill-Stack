@@ -1,9 +1,11 @@
 import os
 import re
+import io
 import json
 import time
 import hmac
 import base64
+import binascii
 import struct
 import hashlib
 import secrets
@@ -33,6 +35,12 @@ from scale_infra import (
     submit_bg_task,
     sync_redis_leaderboard_user,
 )
+
+try:
+    from PIL import Image, ImageOps
+    PIL_OK = True
+except ImportError:
+    PIL_OK = False
 
 try:
     import psycopg2
@@ -113,6 +121,191 @@ def favicon():
         "favicon.ico",
         mimetype="image/vnd.microsoft.icon",
     )
+
+
+_AVATAR_MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+_AVATAR_MAX_RAW_FALLBACK_BYTES = 512 * 1024
+_AVATAR_ALLOWED_MIMES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+
+
+def _calc_initials(name):
+    """Compute uppercase 1-2 character avatar initials cleanly from a display name."""
+    parts = [p for p in str(name or "").split() if p]
+    if len(parts) >= 2:
+        return (parts[0][0] + parts[-1][0]).upper()
+    if parts:
+        return parts[0][:2].upper()
+    return "ST"
+
+
+def _detect_raster_image_mime(raw_bytes):
+    """Identify raster image format strictly from binary magic headers (never SVG/HTML)."""
+    if not raw_bytes or len(raw_bytes) < 12:
+        return None
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw_bytes[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _normalize_avatar_bytes(raw_bytes, target_px=256):
+    """Validate, center-crop, resize, and serialize a raster image into a compact Data URL."""
+    if not raw_bytes:
+        return None, "Please select an image file."
+    if len(raw_bytes) > _AVATAR_MAX_UPLOAD_BYTES:
+        return None, "Image is too large (maximum upload size is 5 MB)."
+
+    detected_mime = _detect_raster_image_mime(raw_bytes)
+    if detected_mime not in _AVATAR_ALLOWED_MIMES:
+        return None, "Unsupported image format. Please upload a PNG, JPG, WebP, or GIF image."
+
+    if PIL_OK:
+        try:
+            im = Image.open(io.BytesIO(raw_bytes))
+            im = ImageOps.exif_transpose(im)
+            w, h = im.size
+            if w <= 0 or h <= 0:
+                return None, "Invalid image dimensions."
+            side = min(w, h)
+            left = (w - side) // 2
+            top = (h - side) // 2
+            im = im.crop((left, top, left + side, top + side))
+            if side != target_px:
+                im = im.resize((target_px, target_px), Image.Resampling.LANCZOS)
+
+            has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+            buf = io.BytesIO()
+            if has_alpha:
+                im = im.convert("RGBA")
+                im.save(buf, format="PNG", optimize=True)
+                out_mime = "image/png"
+            else:
+                im = im.convert("RGB")
+                im.save(buf, format="JPEG", quality=88, optimize=True)
+                out_mime = "image/jpeg"
+            out_bytes = buf.getvalue()
+        except Exception:
+            return None, "Could not decode image file. Please try another PNG or JPG."
+    else:
+        if len(raw_bytes) > _AVATAR_MAX_RAW_FALLBACK_BYTES:
+            return None, "Image exceeds 512 KB limit; please crop or use a smaller photo."
+        out_bytes = raw_bytes
+        out_mime = detected_mime
+
+    b64 = base64.b64encode(out_bytes).decode("ascii")
+    return f"data:{out_mime};base64,{b64}", None
+
+
+def _parse_avatar_data_url(raw_val):
+    """Safely parse and verify a stored data:image/...;base64 string into (bytes, mime)."""
+    if not raw_val or not isinstance(raw_val, str):
+        return None
+    m = re.match(r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$", raw_val.strip(), re.I)
+    if not m:
+        return None
+    b64_clean = re.sub(r"\s+", "", m.group(2))
+    try:
+        img_bytes = base64.b64decode(b64_clean, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    real_mime = _detect_raster_image_mime(img_bytes)
+    if real_mime not in _AVATAR_ALLOWED_MIMES:
+        return None
+    return img_bytes, real_mime
+
+
+def sanitize_avatar_url_input(url_str):
+    """Validate an HTTPS/HTTP image URL or base64 Data URL for safe profile picture storage."""
+    val = (url_str or "").strip()
+    if not val:
+        return None, "Please choose an image file or enter a valid image URL."
+    if val.startswith("data:image/"):
+        parsed = _parse_avatar_data_url(val)
+        if not parsed:
+            return None, "Invalid image data submitted. Please upload a PNG, JPG, WebP, or GIF."
+        return _normalize_avatar_bytes(parsed[0])
+    if len(val) > 500:
+        return None, "Image URL is too long (maximum 500 characters)."
+    parsed_u = urllib.parse.urlparse(val)
+    if parsed_u.scheme not in ("https", "http") or not parsed_u.netloc:
+        return None, "Avatar URL must start with https:// or http://."
+    return val, None
+
+
+def resolve_user_avatar_src(user_id, avatar_url_val):
+    """Convert raw stored DB avatar_url into a compact cacheable browser URL."""
+    val = (avatar_url_val or "").strip()
+    if not val or not user_id:
+        return ""
+    if val.startswith("data:image/"):
+        ver = hashlib.sha256(val.encode("utf-8")).hexdigest()[:10]
+        return f"/user-avatar/{int(user_id)}?v={ver}"
+    if val.startswith("https://") or val.startswith("http://"):
+        return val
+    return ""
+
+
+def get_cached_user_avatar_src(user_id):
+    """Look up a user's compact avatar URL via short-TTL scale_infra cache."""
+    if not user_id:
+        return ""
+    ckey = f"user_avatar_src:{int(user_id)}"
+    cached = cache_get(ckey)
+    if cached is not None:
+        return "" if cached == "NONE" else str(cached)
+    row = db_query("SELECT avatar_url FROM users WHERE id = %s LIMIT 1", (int(user_id),), fetchone=True) or {}
+    src = resolve_user_avatar_src(user_id, row.get("avatar_url"))
+    cache_set(ckey, src if src else "NONE", ttl_seconds=300)
+    return src
+
+
+def invalidate_user_avatar_cache(user_id):
+    """Clear avatar src, binary blob, and leaderboard caches when a user updates their photo."""
+    if not user_id:
+        return
+    uid = int(user_id)
+    cache_delete(f"user_avatar_src:{uid}")
+    cache_delete(f"user_avatar_blob:{uid}")
+    cache_delete("leaderboard:top50")
+
+
+@app.route("/user-avatar/<int:user_id>")
+def serve_user_avatar(user_id):
+    """Serve stored profile image bytes cleanly with nosniff header and immutable version cache."""
+    ckey = f"user_avatar_blob:{int(user_id)}"
+    cached = cache_get(ckey)
+    if cached == "NONE":
+        return "", 404
+    if isinstance(cached, dict) and cached.get("b64") and cached.get("mime"):
+        try:
+            raw = base64.b64decode(cached["b64"])
+            resp = Response(raw, mimetype=cached["mime"])
+            resp.headers["Cache-Control"] = "public, max-age=604800"
+            resp.headers["X-Content-Type-Options"] = "nosniff"
+            return resp
+        except Exception:
+            pass
+
+    row = db_query("SELECT avatar_url FROM users WHERE id = %s LIMIT 1", (int(user_id),), fetchone=True) or {}
+    raw_val = (row.get("avatar_url") or "").strip()
+    if raw_val.startswith("https://") or raw_val.startswith("http://"):
+        return redirect(raw_val)
+    parsed = _parse_avatar_data_url(raw_val)
+    if not parsed:
+        cache_set(ckey, "NONE", ttl_seconds=60)
+        return "", 404
+
+    img_bytes, mime_type = parsed
+    cache_set(ckey, {"b64": base64.b64encode(img_bytes).decode("ascii"), "mime": mime_type}, ttl_seconds=300)
+    resp = Response(img_bytes, mimetype=mime_type)
+    resp.headers["Cache-Control"] = "public, max-age=604800"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
 
 DB_MODE = "sqlite"
 _PG_POOL = None
@@ -319,6 +512,7 @@ def dump_full_database_to_backup():
                 "bio": u.get("bio") or "",
                 "github_url": u.get("github_url") or "",
                 "linkedin_url": u.get("linkedin_url") or "",
+                "avatar_url": u.get("avatar_url") or "",
                 "role": u.get("role") or "student",
                 "handles": handles,
                 "platform_stats": platform_stats,
@@ -453,6 +647,7 @@ def init_db_tables():
                     bio TEXT,
                     github_url TEXT,
                     linkedin_url TEXT,
+                    avatar_url TEXT,
                     role TEXT DEFAULT 'student',
                     two_factor_enabled INTEGER DEFAULT 1,
                     two_factor_method TEXT DEFAULT 'email',
@@ -610,6 +805,7 @@ def init_db_tables():
                     bio TEXT,
                     github_url VARCHAR(255),
                     linkedin_url VARCHAR(255),
+                    avatar_url TEXT,
                     role VARCHAR(50) DEFAULT 'student',
                     two_factor_enabled INTEGER DEFAULT 1,
                     two_factor_method VARCHAR(32) DEFAULT 'email',
@@ -759,6 +955,7 @@ def init_db_tables():
                     bio TEXT,
                     github_url VARCHAR(255),
                     linkedin_url VARCHAR(255),
+                    avatar_url MEDIUMTEXT,
                     role VARCHAR(50) DEFAULT 'student',
                     two_factor_enabled TINYINT(1) DEFAULT 1,
                     two_factor_method VARCHAR(32) DEFAULT 'email',
@@ -913,6 +1110,7 @@ def init_db_tables():
             ("bio", "TEXT"),
             ("github_url", "TEXT"),
             ("linkedin_url", "TEXT"),
+            ("avatar_url", "TEXT"),
             ("role", "TEXT"),
             ("two_factor_enabled", "INTEGER DEFAULT 1"),
             ("two_factor_method", "VARCHAR(32) DEFAULT 'email'"),
@@ -1611,19 +1809,20 @@ def restore_persistent_state_to_db():
             headline = u_info.get("headline") or "Competitive Programmer & Developer"
             github_url = u_info.get("github_url") or ""
             linkedin_url = u_info.get("linkedin_url") or ""
+            avatar_url = u_info.get("avatar_url") or ""
             role = u_info.get("role") or "student"
             projects_cleared_val = 1 if u_info.get("projects_cleared") else 0
 
             # Check if user exists in DB
-            existing = db_query("SELECT id, name, slug, password_hash, college, location, bio, headline, github_url, linkedin_url, projects_cleared FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
+            existing = db_query("SELECT id, name, slug, password_hash, college, location, bio, headline, github_url, linkedin_url, avatar_url, projects_cleared FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
             if not existing:
                 restored_slug = generate_unique_slug(desired_slug, email)
                 db_query(
-                    "INSERT INTO users (name, email, password_hash, headline, college, location, bio, github_url, linkedin_url, role, two_factor_enabled, two_factor_method, projects_cleared, slug, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, 'email', %s, %s, %s)",
-                    (name, email.lower(), pw_hash, headline, college, location, bio, github_url, linkedin_url, role, projects_cleared_val, restored_slug, datetime.utcnow()),
+                    "INSERT INTO users (name, email, password_hash, headline, college, location, bio, github_url, linkedin_url, avatar_url, role, two_factor_enabled, two_factor_method, projects_cleared, slug, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, 'email', %s, %s, %s)",
+                    (name, email.lower(), pw_hash, headline, college, location, bio, github_url, linkedin_url, avatar_url, role, projects_cleared_val, restored_slug, datetime.utcnow()),
                     commit=True
                 )
-                existing = db_query("SELECT id, name, slug, password_hash, college, location, bio, headline, github_url, linkedin_url, projects_cleared FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
+                existing = db_query("SELECT id, name, slug, password_hash, college, location, bio, headline, github_url, linkedin_url, avatar_url, projects_cleared FROM users WHERE LOWER(email) = %s", (email.lower(),), fetchone=True)
 
             if existing:
                 uid = existing["id"]
@@ -1659,6 +1858,9 @@ def restore_persistent_state_to_db():
                 if linkedin_url and not existing.get("linkedin_url"):
                     updates.append("linkedin_url = %s")
                     params.append(linkedin_url)
+                if avatar_url and not existing.get("avatar_url"):
+                    updates.append("avatar_url = %s")
+                    params.append(avatar_url)
 
                 if updates:
                     params.append(uid)
@@ -2607,6 +2809,8 @@ def google_callback():
     g_verified = bool(g_user.get("email_verified"))
     g_name = (g_user.get("name") or (g_email.split("@")[0] if g_email else "Student Developer")).strip()
     g_sub = str(g_user.get("sub") or "").strip()
+    raw_pic = str(g_user.get("picture") or "").strip()
+    g_pic = raw_pic if (raw_pic.startswith("https://") and len(raw_pic) <= 500) else ""
 
     if not g_email or not g_verified:
         flash("Google account email must be verified with Google before signing in.", "error")
@@ -2617,7 +2821,11 @@ def google_callback():
         curr_uid = session.get("user_id")
         curr_user = db_query("SELECT * FROM users WHERE id = %s", (curr_uid,), fetchone=True)
         if curr_user and (curr_user.get("email") or "").strip().lower() == g_email:
-            db_query("UPDATE users SET google_sub = %s WHERE id = %s", (g_sub, curr_uid), commit=True)
+            if g_pic and not (curr_user.get("avatar_url") or "").strip():
+                db_query("UPDATE users SET google_sub = %s, avatar_url = %s WHERE id = %s", (g_sub, g_pic, curr_uid), commit=True)
+                invalidate_user_avatar_cache(curr_uid)
+            else:
+                db_query("UPDATE users SET google_sub = %s WHERE id = %s", (g_sub, curr_uid), commit=True)
             flash(f"Google account ({g_email}) verified and connected!", "success")
             return redirect(url_for("user_profile") + "#security-2fa")
         elif curr_user:
@@ -2635,13 +2843,16 @@ def google_callback():
         if not users:
             g_slug = generate_unique_slug(g_name, g_email)
             tx.execute(
-                "INSERT INTO users (name, email, password_hash, college, location, two_factor_enabled, two_factor_method, google_sub, slug, total_solved, unified_score, created_at) VALUES (%s, %s, '', 'IMS Engineering College', 'Delhi NCR, India', 1, 'email', %s, %s, 0, 0, %s)",
-                (g_name, g_email, g_sub, g_slug, datetime.utcnow())
+                "INSERT INTO users (name, email, password_hash, college, location, two_factor_enabled, two_factor_method, google_sub, avatar_url, slug, total_solved, unified_score, created_at) VALUES (%s, %s, '', 'IMS Engineering College', 'Delhi NCR, India', 1, 'email', %s, %s, %s, 0, 0, %s)",
+                (g_name, g_email, g_sub, g_pic, g_slug, datetime.utcnow())
             )
             users = tx.fetchall("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 1", (g_email,)) or []
             created_new = True
         else:
-            tx.execute("UPDATE users SET google_sub = %s WHERE id = %s", (g_sub, users[0]["id"]))
+            if g_pic and not (users[0].get("avatar_url") or "").strip():
+                tx.execute("UPDATE users SET google_sub = %s, avatar_url = %s WHERE id = %s", (g_sub, g_pic, users[0]["id"]))
+            else:
+                tx.execute("UPDATE users SET google_sub = %s WHERE id = %s", (g_sub, users[0]["id"]))
 
         user = users[0]
 
@@ -2655,6 +2866,8 @@ def google_callback():
 
     if created_new:
         backup_user_state(g_email, name=g_name)
+    if user and user.get("id"):
+        invalidate_user_avatar_cache(user["id"])
 
     clear_pending_2fa()
     complete_student_login(user)
@@ -2673,12 +2886,16 @@ def is_email_service_configured():
 
 @app.context_processor
 def inject_auth_flags():
-    """Expose auth configuration and canonical portfolio slug cleanly to all templates."""
+    """Expose auth configuration, canonical portfolio slug, and active user avatar cleanly to all templates."""
+    uid = session.get("user_id")
     fallback_slug = make_slug(session.get("user_name")) or "profile"
+    avatar_src = get_cached_user_avatar_src(uid) if uid else ""
     return {
         "google_oauth_enabled": is_google_oauth_configured(),
         "email_service_configured": is_email_service_configured(),
         "current_portfolio_slug": session.get("user_slug") or fallback_slug,
+        "current_user_avatar": avatar_src,
+        "current_user_initials": _calc_initials(session.get("user_name")),
     }
 
 
@@ -3488,7 +3705,7 @@ def public_portfolio(username):
     """Public shareable developer portfolio page accessible without login via indexed slug lookup."""
     target_user = None
     target_user_id = None
-    select_cols = "id, name, email, headline, college, location, bio, github_url, linkedin_url, slug"
+    select_cols = "id, name, email, headline, college, location, bio, github_url, linkedin_url, slug, avatar_url"
 
     def _lookup_portfolio_user(raw_val, slug_val):
         found = None
@@ -3587,6 +3804,8 @@ def public_portfolio(username):
         "college": target_user.get("college") or "IMS Engineering College",
         "location": target_user.get("location") or "Delhi NCR, India",
         "bio": target_user.get("bio") or "Passionate competitive programmer and developer.",
+        "avatar_src": resolve_user_avatar_src(target_user_id, target_user.get("avatar_url")) if target_user_is_real else "",
+        "initials": _calc_initials(target_user.get("name")),
         "github_url": gh,
         "linkedin_url": li,
         "leetcode_url": lc_url,
@@ -4722,7 +4941,7 @@ def admin_dashboard():
 
     students = []
     db_users = db_query(
-        "SELECT id, name, email, college, role, total_solved FROM users ORDER BY id DESC LIMIT %s OFFSET %s",
+        "SELECT id, name, email, college, role, total_solved, avatar_url FROM users ORDER BY id DESC LIMIT %s OFFSET %s",
         (per_page, offset),
         fetchall=True
     ) or []
@@ -4786,6 +5005,8 @@ def admin_dashboard():
             "name": u["name"],
             "email": u["email"],
             "college": u.get("college") or "IMS Engineering College",
+            "avatar_src": resolve_user_avatar_src(u_id, u.get("avatar_url")),
+            "initials": _calc_initials(u["name"]),
             "solved": total_solved,
             "rating": lc_rating,
             "badge": badge,
@@ -5131,7 +5352,7 @@ def get_leaderboard(current_user_id):
     if redis_top:
         top_ids = [int(uid_s) for uid_s, _ in redis_top]
         placeholders = ", ".join(["%s"] * len(top_ids))
-        rows = db_query(f"SELECT id, name, college, total_solved, unified_score FROM users WHERE id IN ({placeholders})", tuple(top_ids), fetchall=True) or []
+        rows = db_query(f"SELECT id, name, college, total_solved, unified_score, avatar_url FROM users WHERE id IN ({placeholders})", tuple(top_ids), fetchall=True) or []
         by_id = {int(r["id"]): r for r in rows}
         all_users = []
         rank_counter = 1
@@ -5149,6 +5370,8 @@ def get_leaderboard(current_user_id):
                 "id": uid,
                 "name": r["name"],
                 "college": r.get("college") or "IMS Engineering College",
+                "avatar_src": resolve_user_avatar_src(uid, r.get("avatar_url")),
+                "initials": _calc_initials(r["name"]),
                 "solved": int(r.get("total_solved") or 0),
                 "score_val": sc,
                 "badge": _score_to_badge_title(sc),
@@ -5160,13 +5383,15 @@ def get_leaderboard(current_user_id):
             if sc > 0:
                 rank_counter += 1
         if current_user_id and not found_me:
-            me_row = db_query("SELECT id, name, college, total_solved, unified_score FROM users WHERE id = %s LIMIT 1", (current_user_id,), fetchone=True)
+            me_row = db_query("SELECT id, name, college, total_solved, unified_score, avatar_url FROM users WHERE id = %s LIMIT 1", (current_user_id,), fetchone=True)
             if me_row:
                 sc = int(me_row.get("unified_score") or 0)
                 all_users.append({
                     "id": me_row["id"],
                     "name": me_row["name"],
                     "college": me_row.get("college") or "IMS Engineering College",
+                    "avatar_src": resolve_user_avatar_src(me_row["id"], me_row.get("avatar_url")),
+                    "initials": _calc_initials(me_row["name"]),
                     "solved": int(me_row.get("total_solved") or 0),
                     "score_val": sc,
                     "badge": _score_to_badge_title(sc),
@@ -5188,17 +5413,28 @@ def get_leaderboard(current_user_id):
         for sr in stale_rows:
             refresh_user_aggregate_score(sr["id"])
 
-        cached_top = db_query(
-            "SELECT id, name, college, total_solved, unified_score FROM users ORDER BY unified_score DESC, id ASC LIMIT 50",
+        raw_top = db_query(
+            "SELECT id, name, college, total_solved, unified_score, avatar_url FROM users ORDER BY unified_score DESC, id ASC LIMIT 50",
             fetchall=True
         ) or []
+        cached_top = []
+        for rt in raw_top:
+            cached_top.append({
+                "id": rt["id"],
+                "name": rt["name"],
+                "college": rt.get("college"),
+                "total_solved": rt.get("total_solved"),
+                "unified_score": rt.get("unified_score"),
+                "avatar_src": resolve_user_avatar_src(rt["id"], rt.get("avatar_url")),
+                "initials": _calc_initials(rt["name"]),
+            })
         cache_set("leaderboard:top50", cached_top, ttl_seconds=60)
 
     if not cached_top:
         return [
-            {"id": 1, "name": "Prateek Vishwakarma", "college": "IMS Engineering College", "solved": 1010, "score_val": 2480, "badge": "Knight ◆", "is_me": (current_user_id == 1), "rank": "#2", "medal": "2", "score": "2,480 pts"},
-            {"id": 99, "name": "Ananya Sharma", "college": "IIT Delhi", "solved": 1420, "score_val": 2840, "badge": "Guardian ★", "is_me": False, "rank": "#1", "medal": "#1", "score": "2,840 pts"},
-            {"id": 98, "name": "Rohit Verma", "college": "DTU", "solved": 1280, "score_val": 2610, "badge": "5★ Coder ★", "is_me": False, "rank": "#2", "medal": "#2", "score": "2,610 pts"},
+            {"id": 1, "name": "Prateek Vishwakarma", "college": "IMS Engineering College", "avatar_src": "", "initials": "PV", "solved": 1010, "score_val": 2480, "badge": "Knight ◆", "is_me": (current_user_id == 1), "rank": "#2", "medal": "2", "score": "2,480 pts"},
+            {"id": 99, "name": "Ananya Sharma", "college": "IIT Delhi", "avatar_src": "", "initials": "AS", "solved": 1420, "score_val": 2840, "badge": "Guardian ★", "is_me": False, "rank": "#1", "medal": "#1", "score": "2,840 pts"},
+            {"id": 98, "name": "Rohit Verma", "college": "DTU", "avatar_src": "", "initials": "RV", "solved": 1280, "score_val": 2610, "badge": "5★ Coder ★", "is_me": False, "rank": "#2", "medal": "#2", "score": "2,610 pts"},
         ]
 
     all_users = []
@@ -5214,6 +5450,8 @@ def get_leaderboard(current_user_id):
             "id": uid,
             "name": u["name"],
             "college": u.get("college") or "IMS Engineering College",
+            "avatar_src": u.get("avatar_src") or "",
+            "initials": u.get("initials") or _calc_initials(u["name"]),
             "solved": int(u.get("total_solved") or 0),
             "score_val": sc,
             "badge": _score_to_badge_title(sc),
@@ -5228,7 +5466,7 @@ def get_leaderboard(current_user_id):
     # Compute exact rank for current_user if outside Top 50 using idx_users_score
     if current_user_id and not found_me:
         me_row = db_query(
-            "SELECT id, name, college, total_solved, unified_score FROM users WHERE id = %s LIMIT 1",
+            "SELECT id, name, college, total_solved, unified_score, avatar_url FROM users WHERE id = %s LIMIT 1",
             (current_user_id,),
             fetchone=True
         )
@@ -5249,6 +5487,8 @@ def get_leaderboard(current_user_id):
                 "id": me_row["id"],
                 "name": me_row["name"],
                 "college": me_row.get("college") or "IMS Engineering College",
+                "avatar_src": resolve_user_avatar_src(me_row["id"], me_row.get("avatar_url")),
+                "initials": _calc_initials(me_row["name"]),
                 "solved": int(me_row.get("total_solved") or 0),
                 "score_val": sc,
                 "badge": _score_to_badge_title(sc),
@@ -5324,6 +5564,19 @@ def user_profile():
             "linkedin_url": "https://linkedin.com/in/prateekv"
         }
 
+    gh_prof = db_query(
+        "SELECT username FROM coding_profiles WHERE user_id = %s AND LOWER(platform) = 'github' AND connected = TRUE LIMIT 1",
+        (user_id,),
+        fetchone=True,
+    ) or {}
+    gh_url_raw = db_user.get("github_url") or "https://github.com"
+    gh_handle = (gh_prof.get("username") or "").strip()
+    if not gh_handle and "github.com/" in gh_url_raw:
+        gh_handle = gh_url_raw.rstrip("/").split("github.com/")[-1].split("/")[0].strip()
+
+    raw_avatar_url = (db_user.get("avatar_url") or "").strip()
+    avatar_src = resolve_user_avatar_src(user_id, raw_avatar_url)
+
     profile_data = {
         "name": db_user.get("name") or session.get("user_name", "Prateek Vishwakarma"),
         "username": db_user.get("slug") or make_slug(db_user.get("name") or "") or clean_handle(db_user.get("name") or "prateekv"),
@@ -5332,8 +5585,12 @@ def user_profile():
         "college": db_user.get("college") or "IMS Engineering College",
         "grad_year": db_user.get("grad_year") or "",
         "bio": db_user.get("bio") or "Passionate problem solver & full stack developer.",
-        "github": db_user.get("github_url") or "https://github.com",
-        "linkedin": db_user.get("linkedin_url") or "https://linkedin.com"
+        "github": gh_url_raw,
+        "github_handle": gh_handle,
+        "linkedin": db_user.get("linkedin_url") or "https://linkedin.com",
+        "avatar_src": avatar_src,
+        "has_avatar": bool(avatar_src),
+        "initials": _calc_initials(db_user.get("name") or session.get("user_name")),
     }
 
     two_factor_enabled = bool(db_user.get("two_factor_enabled"))
@@ -5376,6 +5633,62 @@ def user_profile():
         google_oauth_enabled=is_google_oauth_configured(),
         has_password=has_password,
     )
+
+
+@app.route("/profile/avatar", methods=["POST"])
+@login_required
+def update_profile_avatar():
+    """Validate, center-crop/normalize, and save a user's profile picture."""
+    user_id = session.get("user_id")
+    if not user_id:
+        flash("Please sign in again to update your profile picture.", "error")
+        return redirect(url_for("login"))
+
+    cropped_data = (request.form.get("cropped_avatar_data") or "").strip()
+    avatar_url_input = (request.form.get("avatar_url_input") or "").strip()
+    uploaded_file = request.files.get("avatar_file")
+
+    new_avatar_val = None
+    err_msg = None
+
+    if cropped_data:
+        new_avatar_val, err_msg = sanitize_avatar_url_input(cropped_data)
+    elif uploaded_file and uploaded_file.filename:
+        raw_bytes = uploaded_file.read(_AVATAR_MAX_UPLOAD_BYTES + 1)
+        if len(raw_bytes) > _AVATAR_MAX_UPLOAD_BYTES:
+            err_msg = "Uploaded image is too large (maximum allowed size is 5 MB)."
+        else:
+            new_avatar_val, err_msg = _normalize_avatar_bytes(raw_bytes)
+    elif avatar_url_input:
+        new_avatar_val, err_msg = sanitize_avatar_url_input(avatar_url_input)
+    else:
+        err_msg = "Please select a photo from your device or paste a valid image URL."
+
+    if err_msg or not new_avatar_val:
+        flash(err_msg or "Could not save profile picture.", "error")
+        return redirect(url_for("user_profile") + "#profile-picture-card")
+
+    with db_transaction() as tx:
+        tx.execute("UPDATE users SET avatar_url = %s WHERE id = %s", (new_avatar_val, user_id))
+    invalidate_user_avatar_cache(user_id)
+    dump_full_database_to_backup()
+    flash("Profile picture updated successfully!", "success")
+    return redirect(url_for("user_profile"))
+
+
+@app.route("/profile/avatar/remove", methods=["POST"])
+@login_required
+def remove_profile_avatar():
+    """Remove the signed-in user's profile picture and revert to initials."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("login"))
+    with db_transaction() as tx:
+        tx.execute("UPDATE users SET avatar_url = '' WHERE id = %s", (user_id,))
+    invalidate_user_avatar_cache(user_id)
+    dump_full_database_to_backup()
+    flash("Profile picture removed. Reverted to monogram initials.", "success")
+    return redirect(url_for("user_profile"))
 
 
 @app.route("/security/2fa/totp/rotate", methods=["POST"])
@@ -5669,6 +5982,8 @@ def export_resume():
         "college": db_user.get("college") or "",
         "grad_year": "",
         "bio": db_user.get("bio") or "",
+        "avatar_src": resolve_user_avatar_src(user_id, db_user.get("avatar_url")),
+        "initials": _calc_initials(db_user.get("name") or user_name),
         "github": db_user.get("github_url") or (f"https://github.com/{gh_handle}" if gh_handle else ""),
         "github_handle": gh_handle,
         "leetcode_handle": lc_handle,

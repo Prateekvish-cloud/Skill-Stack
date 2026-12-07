@@ -5,8 +5,14 @@
   </a>
   <div style="display:flex; align-items:center; gap:10px;">
     <a href="{{ url_for('user_profile') }}" style="text-decoration:none;">
-      <div style="background:#D8CFBC; color:#1e1f19; font-weight:800; display:flex; align-items:center; justify-content:center; border-radius:50%; width:32px; height:32px; font-size:12px;">
-        {{ user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST') }}
+      <div class="mobile-top-avatar" style="background:#D8CFBC; color:#1e1f19; font-weight:800; display:flex; align-items:center; justify-content:center; border-radius:50%; width:32px; height:32px; font-size:12px;">
+        {% if current_user_avatar %}
+          <img src="{{ current_user_avatar }}" alt="{{ user_name or 'Profile' }}" class="avatar-img-fill"
+               onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+          <span style="display:none; width:100%; height:100%; align-items:center; justify-content:center;">{{ current_user_initials or (user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST')) }}</span>
+        {% else %}
+          {{ current_user_initials or (user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST')) }}
+        {% endif %}
       </div>
     </a>
     <button type="button" id="mobileNavToggle" class="mobile-nav-btn" onclick="toggleMobileNav()" aria-label="Toggle navigation">
@@ -155,7 +161,15 @@
 
   <div class="sidebar-footer">
     <a href="{{ url_for('user_profile') }}" class="sidebar-user-box" title="{{ user_name or 'My Profile' }}" style="text-decoration:none; color:inherit; display:flex; align-items:center; gap:10px;">
-      <div class="sidebar-user-avatar" style="background:#D8CFBC; color:#1e1f19; font-weight:800; display:flex; align-items:center; justify-content:center; border-radius:50%; width:34px; height:34px;">{{ user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST') }}</div>
+      <div class="sidebar-user-avatar" style="background:#D8CFBC; color:#1e1f19; font-weight:800; display:flex; align-items:center; justify-content:center; border-radius:50%; width:34px; height:34px;">
+        {% if current_user_avatar %}
+          <img src="{{ current_user_avatar }}" alt="{{ user_name or 'Profile' }}" class="avatar-img-fill"
+               onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+          <span style="display:none; width:100%; height:100%; align-items:center; justify-content:center;">{{ current_user_initials or (user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST')) }}</span>
+        {% else %}
+          {{ current_user_initials or (user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST')) }}
+        {% endif %}
+      </div>
       <div class="sidebar-user-details">
         <div class="sidebar-user-name">{{ user_name }}</div>
         <div class="sidebar-user-sub">Student Developer</div>

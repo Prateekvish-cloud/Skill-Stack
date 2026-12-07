@@ -9,7 +9,17 @@
     <!-- Top User Banner Card (Full Width Header) -->
     <div class="dash-profile-card">
       <div class="dash-user-left">
-        <div class="dash-avatar-large" style="background:#D8CFBC; color:#1e1f19; font-weight:800; display:flex; align-items:center; justify-content:center; border-radius:50%; width:64px; height:64px; font-size:22px;">{{ user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST') }}</div>
+        <a href="{{ url_for('user_profile') }}#profile-picture-card" title="Update profile picture" style="text-decoration:none; flex-shrink:0;">
+          <div class="dash-avatar-large" style="background:#D8CFBC; color:#1e1f19; font-weight:800; display:flex; align-items:center; justify-content:center; border-radius:50%; width:64px; height:64px; font-size:22px;">
+            {% if current_user_avatar %}
+              <img src="{{ current_user_avatar }}" alt="{{ user_name }}" class="avatar-img-fill"
+                   onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+              <span style="display:none; width:100%; height:100%; align-items:center; justify-content:center;">{{ user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST') }}</span>
+            {% else %}
+              {{ user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST') }}
+            {% endif %}
+          </div>
+        </a>
         <div class="dash-user-info">
           <h2>{{ user_name }} <span class="plat-badge-pill" style="font-size:12px;">{{ 'Knight ◆' if stats.problems_solved > 500 else ('Specialist ●' if stats.problems_solved > 0 else 'Learner ○') }}</span></h2>
           <p>{{ user_headline if user_headline else 'Student Developer' }}</p>
@@ -357,7 +367,15 @@
                       <div class="holo-name">{{ user_name }}</div>
                       <div class="holo-college">{{ user_college or 'Developer' }}</div>
                     </div>
-                    <div class="holo-avatar-orb">{{ user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST') }}</div>
+                    <div class="holo-avatar-orb">
+                      {% if current_user_avatar %}
+                        <img src="{{ current_user_avatar }}" alt="{{ user_name }}" class="avatar-img-fill"
+                             onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+                        <span style="display:none; width:100%; height:100%; align-items:center; justify-content:center;">{{ user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST') }}</span>
+                      {% else %}
+                        {{ user_initials if user_initials else (user_name[:2].upper() if user_name else 'ST') }}
+                      {% endif %}
+                    </div>
                   </div>
                 </div>
 
@@ -1191,6 +1209,17 @@
     const ctx = canvas.getContext('2d');
     const rawPlatforms = {{ platforms | tojson }};
     const centerInitials = {{ (user_initials or 'PV') | tojson }};
+    const centerAvatarSrc = {{ (current_user_avatar or '') | tojson }};
+    let centerAvatarImg = null;
+    let centerAvatarReady = false;
+    if (centerAvatarSrc) {
+      centerAvatarImg = new Image();
+      if (centerAvatarSrc.startsWith('http')) centerAvatarImg.crossOrigin = 'anonymous';
+      centerAvatarImg.onload = function() {
+        if (centerAvatarImg.naturalWidth > 0) centerAvatarReady = true;
+      };
+      centerAvatarImg.src = centerAvatarSrc;
+    }
     const totalSolved = {{ (stats.problems_solved or 0) | int }};
     const hudTitle = document.getElementById('hudTitle');
     const hudSub = document.getElementById('hudSub');
@@ -1348,11 +1377,20 @@
       ctx.arc(cx, cy, 20, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#141510';
-      ctx.font = '800 12px "Space Grotesk", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(centerInitials, cx, cy);
+      if (centerAvatarReady && centerAvatarImg) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, 18.5, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.drawImage(centerAvatarImg, cx - 18.5, cy - 18.5, 37, 37);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = '#141510';
+        ctx.font = '800 12px "Space Grotesk", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(centerInitials, cx, cy);
+      }
 
       // Update & draw planets
       nodes.forEach(n => {
@@ -1484,7 +1522,15 @@
 
         <!-- User Profile Row -->
         <div style="display:flex; align-items:center; gap:10px; margin-bottom:14px;">
-          <div style="width:42px; height:42px; border-radius:50%; border:2px solid #D8CFBC; background:#D8CFBC; color:#1e1f19; font-weight:800; font-size:16px; display:flex; align-items:center; justify-content:center;">{{ user_initials }}</div>
+          <div style="width:42px; height:42px; border-radius:50%; border:2px solid #D8CFBC; background:#D8CFBC; color:#1e1f19; font-weight:800; font-size:16px; display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0;">
+            {% if current_user_avatar %}
+              <img src="{{ current_user_avatar }}" alt="{{ user_name }}" class="avatar-img-fill"
+                   onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+              <span style="display:none; width:100%; height:100%; align-items:center; justify-content:center;">{{ user_initials }}</span>
+            {% else %}
+              {{ user_initials }}
+            {% endif %}
+          </div>
           <div>
             <div style="font-weight:700; font-size:14px; color:var(--ink);" id="cardUserName">{{ user_name }}</div>
             <div style="font-size:11px; color:var(--muted);" id="cardUserHandle">{{ stats.leaderboard_rank }} Globally</div>

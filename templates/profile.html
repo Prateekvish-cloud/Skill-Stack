@@ -27,7 +27,20 @@
     <!-- Public Profile Card Preview -->
     <div class="dash-profile-card" style="margin-top:20px;">
       <div class="dash-user-left">
-        <div class="dash-avatar-large" style="background:#D8CFBC; color:#1e1f19; font-weight:800;">{{ profile.name[:2].upper() }}</div>
+        <div style="display:flex; flex-direction:column; align-items:center; gap:6px; flex-shrink:0;">
+          <div class="dash-avatar-large" style="background:#D8CFBC; color:#1e1f19; font-weight:800;">
+            {% if profile.avatar_src %}
+              <img src="{{ profile.avatar_src }}" alt="{{ profile.name }}" class="avatar-img-fill"
+                   onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+              <span style="display:none; width:100%; height:100%; align-items:center; justify-content:center;">{{ profile.initials or profile.name[:2].upper() }}</span>
+            {% else %}
+              {{ profile.initials or profile.name[:2].upper() }}
+            {% endif %}
+          </div>
+          <a href="#profile-picture-card" style="font-size:11px; font-weight:700; color:var(--primary); text-decoration:none;">
+            {{ 'Change Photo' if profile.has_avatar else '+ Add Photo' }}
+          </a>
+        </div>
         <div class="dash-user-info">
           <h2>{{ profile.name }} <span class="plat-badge-pill" style="font-size:12px;">{{ profile.badge if profile.badge else 'Learner ●' }}</span></h2>
 
@@ -40,6 +53,268 @@
         </div>
       </div>
     </div>
+
+    <!-- Profile Picture Studio Panel -->
+    <div class="panel" id="profile-picture-card" style="margin-top:24px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+        <div>
+          <h2 style="margin:0;">Profile Picture</h2>
+          <p style="font-size:12.5px; color:var(--muted); margin:4px 0 0 0;">Upload a photo from your device or paste an HTTPS image link. Shown across your Dashboard, Developer Pass QR card, Leaderboard, and Public Portfolio.</p>
+        </div>
+        {% if profile.has_avatar %}
+        <form action="{{ url_for('remove_profile_avatar') }}" method="POST" style="margin:0;">
+          <button type="submit" style="background:rgba(255,82,82,0.14); border:1px solid rgba(255,82,82,0.35); color:#ff7979; padding:7px 14px; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer;">Remove Photo</button>
+        </form>
+        {% endif %}
+      </div>
+
+      <form action="{{ url_for('update_profile_avatar') }}" method="POST" enctype="multipart/form-data" id="avatarUploadForm">
+        <input type="hidden" name="cropped_avatar_data" id="croppedAvatarData" value="" />
+        <div class="avatar-studio-grid">
+          <!-- Circular Live Preview Stage -->
+          <div style="display:flex; flex-direction:column; align-items:center; gap:8px;">
+            <div class="avatar-preview-frame" id="avatarPreviewFrame" title="Profile Picture Preview">
+              <canvas id="avatarCropCanvas" width="256" height="256" style="display:none; width:100%; height:100%; border-radius:50%; cursor:grab;"></canvas>
+              {% if profile.avatar_src %}
+              <img src="{{ profile.avatar_src }}" alt="{{ profile.name }}" id="avatarLiveImg" class="avatar-img-fill"
+                   onerror="this.style.display='none'; document.getElementById('avatarLiveInitials').style.display='flex';" />
+              <span id="avatarLiveInitials" style="display:none; width:100%; height:100%; align-items:center; justify-content:center;">{{ profile.initials or profile.name[:2].upper() }}</span>
+              {% else %}
+              <img src="" alt="" id="avatarLiveImg" class="avatar-img-fill" style="display:none;" />
+              <span id="avatarLiveInitials" style="display:flex; width:100%; height:100%; align-items:center; justify-content:center;">{{ profile.initials or profile.name[:2].upper() }}</span>
+              {% endif %}
+            </div>
+            <span id="avatarCropHint" style="font-size:11px; color:var(--muted); display:none;">Drag preview or adjust sliders</span>
+          </div>
+
+          <!-- Upload Controls -->
+          <div style="flex:1; min-width:250px; display:flex; flex-direction:column; gap:12px;">
+            <div class="avatar-dropzone" id="avatarDropzone">
+              <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+                <div>
+                  <div style="font-size:13px; font-weight:700; color:var(--ink);">Upload Photo from Device</div>
+                  <div style="font-size:11.5px; color:var(--muted);">PNG, JPG, WebP, or GIF (auto-cropped square up to 5 MB)</div>
+                </div>
+                <label for="avatarFileInput" class="btn-secondary" style="padding:8px 16px; font-size:12.5px; cursor:pointer; display:inline-block;">Choose Photo</label>
+              </div>
+              <input type="file" id="avatarFileInput" name="avatar_file" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none;" />
+              <div id="avatarFileName" style="font-size:11.5px; color:var(--primary); margin-top:6px; display:none;"></div>
+            </div>
+
+            <!-- Interactive Framing Sliders (shown when a local photo is loaded) -->
+            <div id="avatarCropControls" style="display:none; background:rgba(20,21,16,0.6); border:1px solid rgba(216,207,188,0.2); border-radius:10px; padding:10px 14px; gap:12px; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr));">
+              <div>
+                <label style="font-size:11px; color:var(--muted); display:flex; justify-content:space-between;"><span>Zoom</span><strong id="avatarZoomLabel">1.0x</strong></label>
+                <input type="range" id="avatarZoomRange" min="1" max="2.6" step="0.05" value="1" style="width:100%; accent-color:var(--primary);" />
+              </div>
+              <div>
+                <label style="font-size:11px; color:var(--muted); display:block;">Horizontal</label>
+                <input type="range" id="avatarPanXRange" min="-1" max="1" step="0.02" value="0" style="width:100%; accent-color:var(--primary);" />
+              </div>
+              <div>
+                <label style="font-size:11px; color:var(--muted); display:block;">Vertical</label>
+                <input type="range" id="avatarPanYRange" min="-1" max="1" step="0.02" value="0" style="width:100%; accent-color:var(--primary);" />
+              </div>
+            </div>
+
+            <!-- Optional Direct HTTPS URL or GitHub Avatar -->
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <input type="url" name="avatar_url_input" id="avatarUrlInput" placeholder="Or paste an https:// image URL..." style="flex:1; min-width:200px; padding:9px 12px; border:1px solid var(--border); border-radius:9px; font-size:12.5px; background:rgba(15,32,27,0.8); color:var(--ink);" />
+              {% if profile.github_handle %}
+              <button type="button" id="useGithubAvatarBtn" onclick="applyGithubAvatar('{{ profile.github_handle }}')" class="btn-ghost" style="padding:8px 12px; font-size:12px; border:1px solid var(--border);">Use GitHub Photo (@{{ profile.github_handle }})</button>
+              {% endif %}
+            </div>
+
+            <div style="display:flex; justify-content:flex-end; gap:10px; align-items:center;">
+              <button type="submit" class="btn-primary" style="padding:9px 22px; font-size:13px;">Save Profile Picture</button>
+            </div>
+          </div>
+        </div>
+      </form>
+    </div>
+
+    <script>
+      (function() {
+        const fileInput = document.getElementById('avatarFileInput');
+        const dropzone = document.getElementById('avatarDropzone');
+        const fileNameEl = document.getElementById('avatarFileName');
+        const urlInput = document.getElementById('avatarUrlInput');
+        const croppedInput = document.getElementById('croppedAvatarData');
+        const canvas = document.getElementById('avatarCropCanvas');
+        const ctx = canvas ? canvas.getContext('2d') : null;
+        const liveImg = document.getElementById('avatarLiveImg');
+        const liveInitials = document.getElementById('avatarLiveInitials');
+        const cropControls = document.getElementById('avatarCropControls');
+        const cropHint = document.getElementById('avatarCropHint');
+        const zoomRange = document.getElementById('avatarZoomRange');
+        const zoomLabel = document.getElementById('avatarZoomLabel');
+        const panXRange = document.getElementById('avatarPanXRange');
+        const panYRange = document.getElementById('avatarPanYRange');
+        const uploadForm = document.getElementById('avatarUploadForm');
+
+        let loadedImg = null;
+        let isDragging = false;
+        let lastX = 0;
+        let lastY = 0;
+
+        function renderCrop() {
+          if (!loadedImg || !ctx || !canvas) return;
+          const size = 256;
+          const zoom = parseFloat(zoomRange ? zoomRange.value : '1') || 1;
+          const pxNorm = parseFloat(panXRange ? panXRange.value : '0') || 0;
+          const pyNorm = parseFloat(panYRange ? panYRange.value : '0') || 0;
+          if (zoomLabel) zoomLabel.textContent = zoom.toFixed(2) + 'x';
+
+          const minSide = Math.min(loadedImg.naturalWidth, loadedImg.naturalHeight);
+          const baseScale = size / (minSide || size);
+          const drawW = loadedImg.naturalWidth * baseScale * zoom;
+          const drawH = loadedImg.naturalHeight * baseScale * zoom;
+          const maxShiftX = Math.max(0, (drawW - size) / 2);
+          const maxShiftY = Math.max(0, (drawH - size) / 2);
+          const dx = (size - drawW) / 2 + pxNorm * maxShiftX;
+          const dy = (size - drawH) / 2 + pyNorm * maxShiftY;
+
+          ctx.clearRect(0, 0, size, size);
+          ctx.drawImage(loadedImg, dx, dy, drawW, drawH);
+
+          // Serialize compact high-quality JPEG or PNG (preserving transparency if alpha < 255)
+          const hasAlpha = (fileInput && fileInput.files[0] && fileInput.files[0].type === 'image/png');
+          try {
+            croppedInput.value = canvas.toDataURL(hasAlpha ? 'image/png' : 'image/jpeg', 0.90);
+          } catch (err) {
+            croppedInput.value = '';
+          }
+        }
+
+        function handleFile(file) {
+          if (!file) return;
+          if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type)) {
+            alert('Please upload a PNG, JPG, WebP, or GIF image.');
+            return;
+          }
+          if (file.size > 5 * 1024 * 1024) {
+            alert('Image is larger than 5 MB. Please choose a smaller file.');
+            return;
+          }
+          if (urlInput) urlInput.value = '';
+          if (fileNameEl) {
+            fileNameEl.textContent = 'Selected: ' + file.name;
+            fileNameEl.style.display = 'block';
+          }
+
+          const reader = new FileReader();
+          reader.onload = function(ev) {
+            const img = new Image();
+            img.onload = function() {
+              loadedImg = img;
+              if (zoomRange) zoomRange.value = '1';
+              if (panXRange) panXRange.value = '0';
+              if (panYRange) panYRange.value = '0';
+              if (liveImg) liveImg.style.display = 'none';
+              if (liveInitials) liveInitials.style.display = 'none';
+              if (canvas) canvas.style.display = 'block';
+              if (cropControls) cropControls.style.display = 'grid';
+              if (cropHint) cropHint.style.display = 'block';
+              renderCrop();
+            };
+            img.src = ev.target.result;
+          };
+          reader.readAsDataURL(file);
+        }
+
+        if (fileInput) {
+          fileInput.addEventListener('change', function() {
+            if (this.files && this.files[0]) handleFile(this.files[0]);
+          });
+        }
+
+        if (dropzone) {
+          ['dragenter', 'dragover'].forEach(ev => {
+            dropzone.addEventListener(ev, function(e) {
+              e.preventDefault();
+              e.stopPropagation();
+              dropzone.classList.add('dragover');
+            });
+          });
+          ['dragleave', 'drop'].forEach(ev => {
+            dropzone.addEventListener(ev, function(e) {
+              e.preventDefault();
+              e.stopPropagation();
+              dropzone.classList.remove('dragover');
+            });
+          });
+          dropzone.addEventListener('drop', function(e) {
+            const dt = e.dataTransfer;
+            if (dt && dt.files && dt.files[0]) {
+              if (fileInput) {
+                try {
+                  fileInput.files = dt.files;
+                } catch (err) {}
+              }
+              handleFile(dt.files[0]);
+            }
+          });
+        }
+
+        [zoomRange, panXRange, panYRange].forEach(el => {
+          if (el) el.addEventListener('input', renderCrop);
+        });
+
+        if (canvas) {
+          canvas.addEventListener('pointerdown', function(e) {
+            if (!loadedImg) return;
+            isDragging = true;
+            lastX = e.clientX;
+            lastY = e.clientY;
+            canvas.style.cursor = 'grabbing';
+          });
+          window.addEventListener('pointerup', function() {
+            isDragging = false;
+            if (canvas) canvas.style.cursor = 'grab';
+          });
+          window.addEventListener('pointermove', function(e) {
+            if (!isDragging || !loadedImg) return;
+            const dx = (e.clientX - lastX) / 56;
+            const dy = (e.clientY - lastY) / 56;
+            lastX = e.clientX;
+            lastY = e.clientY;
+            if (panXRange) panXRange.value = Math.max(-1, Math.min(1, parseFloat(panXRange.value) + dx)).toFixed(2);
+            if (panYRange) panYRange.value = Math.max(-1, Math.min(1, parseFloat(panYRange.value) + dy)).toFixed(2);
+            renderCrop();
+          });
+        }
+
+        if (urlInput) {
+          urlInput.addEventListener('input', function() {
+            const v = this.value.trim();
+            if (!v) return;
+            loadedImg = null;
+            if (croppedInput) croppedInput.value = '';
+            if (canvas) canvas.style.display = 'none';
+            if (cropControls) cropControls.style.display = 'none';
+            if (cropHint) cropHint.style.display = 'none';
+            if (fileNameEl) fileNameEl.style.display = 'none';
+            if (liveInitials) liveInitials.style.display = 'none';
+            if (liveImg) {
+              liveImg.src = v;
+              liveImg.style.display = 'block';
+            }
+          });
+        }
+
+        if (uploadForm) {
+          uploadForm.addEventListener('submit', function() {
+            if (loadedImg) renderCrop();
+          });
+        }
+
+        window.applyGithubAvatar = function(handle) {
+          if (!handle || !urlInput) return;
+          urlInput.value = 'https://github.com/' + encodeURIComponent(handle) + '.png?size=256';
+          urlInput.dispatchEvent(new Event('input'));
+        };
+      })();
+    </script>
 
     <!-- Edit Profile Form -->
     <div class="panel" style="margin-top:24px;">

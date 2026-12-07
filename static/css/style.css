@@ -2032,6 +2032,62 @@ body {
     font-size: 24px;
     box-shadow: 0 0 25px rgba(216, 207, 188, 0.35);
     flex-shrink: 0;
+    overflow: hidden;
+    position: relative;
+}
+
+.avatar-img-fill {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: inherit;
+    display: block;
+}
+
+.avatar-studio-grid {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    flex-wrap: wrap;
+}
+
+.avatar-preview-frame {
+    width: 112px;
+    height: 112px;
+    border-radius: 50%;
+    border: 2.5px solid var(--primary);
+    background: linear-gradient(135deg, #D8CFBC, #bfa88f);
+    color: #11120D;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-display);
+    font-size: 32px;
+    font-weight: 800;
+    overflow: hidden;
+    position: relative;
+    flex-shrink: 0;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 18px var(--primary-glow);
+}
+
+.avatar-dropzone {
+    border: 1.5px dashed rgba(216, 207, 188, 0.35);
+    background: rgba(17, 18, 13, 0.55);
+    border-radius: 12px;
+    padding: 14px 16px;
+    transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.avatar-dropzone.dragover {
+    border-color: var(--primary);
+    background: rgba(216, 207, 188, 0.1);
+}
+
+.sidebar-user-avatar,
+.holo-avatar-orb,
+.mobile-top-avatar {
+    overflow: hidden;
+    position: relative;
 }
 
 .dash-user-info h2 {

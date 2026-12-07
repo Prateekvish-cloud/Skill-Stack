@@ -229,8 +229,14 @@
               <td style="padding:12px 10px;">
                 <div style="display:flex; align-items:center; gap:10px;">
                   <div
-                    style="width:34px; height:34px; border-radius:50%; background:#D8CFBC; color:#1e1f19; font-weight:800; font-size:13px; display:flex; align-items:center; justify-content:center;">
-                    {{ s.name[:1] }}
+                    style="width:34px; height:34px; border-radius:50%; background:#D8CFBC; color:#1e1f19; font-weight:800; font-size:13px; display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0;">
+                    {% if s.avatar_src %}
+                      <img src="{{ s.avatar_src }}" alt="{{ s.name }}" class="avatar-img-fill"
+                           onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />
+                      <span style="display:none; width:100%; height:100%; align-items:center; justify-content:center;">{{ s.initials or s.name[:1] }}</span>
+                    {% else %}
+                      {{ s.initials or s.name[:1] }}
+                    {% endif %}
                   </div>
                   <div>
                     <strong style="color:var(--ink); display:block;">{{ s.name }}</strong>
