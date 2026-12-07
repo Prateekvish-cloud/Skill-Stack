@@ -122,34 +122,163 @@
       </form>
     </div>
 
-    <!-- Security & Google / Gmail 2-Step Verification Panel -->
+    <!-- Security & Two-Step Verification Panel -->
     <div class="panel" id="security-2fa" style="margin-top:24px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
         <div>
-          <h2 style="margin:0;">Google &amp; Gmail Verification</h2>
-          <p style="font-size:12.5px; color:var(--muted); margin:4px 0 0 0;">Verify sign-ins with your Google account or 2-step Gmail verification to <strong style="color:var(--ink);">{{ user_email }}</strong>.</p>
+          <h2 style="margin:0;">Two-Step Verification &amp; Account Security</h2>
+          <p style="font-size:12.5px; color:var(--muted); margin:4px 0 0 0;">Protect <strong style="color:var(--ink);">{{ user_email }}</strong> with an Authenticator App, a 6-digit Security PIN, or Email verification.</p>
         </div>
-        {% if google_connected %}
+        {% if has_active_2fa %}
         <span style="font-size:11.5px; font-weight:700; padding:5px 12px; border-radius:999px; background:rgba(57,211,83,0.16); color:#39d353; border:1px solid rgba(57,211,83,0.35);">
-          ✓ GOOGLE VERIFIED
+          ✓ 2-STEP VERIFICATION ACTIVE
         </span>
-        {% elif two_factor_enabled and email_service_configured %}
+        {% elif google_connected %}
         <span style="font-size:11.5px; font-weight:700; padding:5px 12px; border-radius:999px; background:rgba(57,211,83,0.16); color:#39d353; border:1px solid rgba(57,211,83,0.35);">
-          ✓ GMAIL 2-STEP ACTIVE
-        </span>
-        {% elif two_factor_enabled %}
-        <span style="font-size:11.5px; font-weight:700; padding:5px 12px; border-radius:999px; background:rgba(255,167,38,0.14); color:#ffa726; border:1px solid rgba(255,167,38,0.35);">
-          GMAIL SMTP NOT SET ON SERVER
+          ✓ GOOGLE SIGN-IN LINKED
         </span>
         {% else %}
-        <span style="font-size:11.5px; font-weight:700; padding:5px 12px; border-radius:999px; background:rgba(216,207,188,0.12); color:var(--muted); border:1px solid rgba(216,207,188,0.25);">
-          PAUSED
+        <span style="font-size:11.5px; font-weight:700; padding:5px 12px; border-radius:999px; background:rgba(255,167,38,0.14); color:#ffa726; border:1px solid rgba(255,167,38,0.35);">
+          STEP 2 NOT ACTIVE — SET UP BELOW
         </span>
         {% endif %}
       </div>
 
-      <div style="background:rgba(20,21,16,0.55); border:1px solid rgba(216,207,188,0.2); border-radius:12px; padding:16px; display:flex; flex-direction:column; gap:14px;">
-        <!-- Google OAuth Status Row -->
+      {% if new_backup_codes %}
+      <div style="background:rgba(57,211,83,0.1); border:1px solid rgba(57,211,83,0.4); border-radius:12px; padding:16px; margin-bottom:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <div>
+            <div style="font-size:13.5px; font-weight:800; color:#39d353;">Save Your One-Time Backup Recovery Codes</div>
+            <div style="font-size:12px; color:var(--muted);">Keep these 8 recovery codes somewhere safe. Each code works once if you lose access to your Authenticator App or forget your PIN.</div>
+          </div>
+          <button type="button" id="copyBackupCodesBtn" onclick="copyAllBackupCodes()" class="btn-secondary" style="padding:7px 12px; font-size:12px;">Copy All Codes</button>
+        </div>
+        <div id="backupCodesGrid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap:8px;">
+          {% for code in new_backup_codes %}
+          <div style="font-family:monospace; font-size:13px; font-weight:700; color:var(--ink); background:rgba(17,18,13,0.85); border:1px solid rgba(216,207,188,0.22); border-radius:8px; padding:7px 10px; text-align:center;">{{ code }}</div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+
+      <div style="background:rgba(20,21,16,0.55); border:1px solid rgba(216,207,188,0.2); border-radius:12px; padding:16px; display:flex; flex-direction:column; gap:18px;">
+
+        <!-- 1. Authenticator App (TOTP) -->
+        <div style="border-bottom:1px solid rgba(216,207,188,0.12); padding-bottom:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+            <div>
+              <div style="font-size:13.5px; font-weight:700; color:var(--ink);">Authenticator App (Google Authenticator / Microsoft Authenticator / Authy)</div>
+              <div style="font-size:12px; color:var(--muted);">Generate rotating 6-digit verification codes directly on your phone — works offline without email or SMS.</div>
+            </div>
+            {% if totp_active %}
+            <span style="font-size:11px; font-weight:700; padding:4px 10px; border-radius:999px; background:rgba(57,211,83,0.15); color:#39d353; border:1px solid rgba(57,211,83,0.3);">✓ CONNECTED</span>
+            {% else %}
+            <span style="font-size:11px; font-weight:700; padding:4px 10px; border-radius:999px; background:rgba(216,207,188,0.1); color:var(--muted); border:1px solid rgba(216,207,188,0.2);">NOT SET</span>
+            {% endif %}
+          </div>
+
+          {% if totp_active %}
+          <form action="{{ url_for('disable_totp_2fa') }}" method="POST" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin:0; background:rgba(15,20,18,0.55); border:1px solid rgba(216,207,188,0.14); border-radius:10px; padding:12px;">
+            <span style="font-size:12px; color:var(--muted);">Your account asks for a 6-digit Authenticator App code when signing in from untrusted devices.</span>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              {% if has_password %}
+              <input type="password" name="current_password" required placeholder="Current password" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:rgba(15,20,18,0.85); color:var(--ink); font-size:12px;" />
+              {% endif %}
+              <button type="submit" style="background:rgba(255,82,82,0.16); border:1px solid rgba(255,82,82,0.4); color:#ff7979; padding:7px 12px; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer;">Turn Off Authenticator</button>
+            </div>
+          </form>
+          {% else %}
+          <div style="display:flex; gap:16px; align-items:center; flex-wrap:wrap; background:rgba(15,20,18,0.65); border:1px solid rgba(216,207,188,0.18); border-radius:12px; padding:14px;">
+            <div style="width:128px; height:128px; padding:6px; border-radius:10px; background:#FFFBF4; flex-shrink:0; display:flex; align-items:center; justify-content:center;">
+              {{ totp_qr_svg | safe }}
+            </div>
+            <div style="flex:1; min-width:220px;">
+              <div style="font-size:12.5px; font-weight:700; color:var(--ink); margin-bottom:4px;">1. Scan this QR code in your Authenticator app</div>
+              <div style="font-size:11.5px; color:var(--muted); margin-bottom:8px;">
+                Can't scan? Enter setup key manually:
+                <code id="totpSecretCode" style="background:rgba(216,207,188,0.12); color:#ffa726; padding:2px 6px; border-radius:5px; font-weight:700; word-break:break-all;">{{ totp_setup_secret }}</code>
+                <button type="button" onclick="copyTotpSecret()" style="background:none; border:none; color:#D8CFBC; font-size:11px; font-weight:700; cursor:pointer; text-decoration:underline;">Copy Key</button>
+              </div>
+              <div style="font-size:12px; font-weight:600; color:var(--ink); margin-bottom:8px;">2. Enter the 6-digit code generated by your app to activate:</div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <form action="{{ url_for('setup_totp_2fa') }}" method="POST" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0;">
+                  <input type="text" name="totp_code" required maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="6-digit code" style="width:130px; text-align:center; font-family:monospace; font-size:14px; font-weight:700; letter-spacing:2px; padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:rgba(15,20,18,0.9); color:var(--ink);" />
+                  <button type="submit" class="btn-primary" style="padding:7px 14px; font-size:12px;">Verify &amp; Enable ✓</button>
+                </form>
+                <form action="{{ url_for('rotate_pending_totp') }}" method="POST" style="margin:0;">
+                  <button type="submit" class="btn-ghost" style="padding:7px 10px; font-size:11.5px;">↻ New QR</button>
+                </form>
+              </div>
+            </div>
+          </div>
+          {% endif %}
+        </div>
+
+        <!-- 2. Extra 6-Digit Security PIN -->
+        <div style="border-bottom:1px solid rgba(216,207,188,0.12); padding-bottom:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+            <div>
+              <div style="font-size:13.5px; font-weight:700; color:var(--ink);">6-Digit Security PIN</div>
+              <div style="font-size:12px; color:var(--muted);">Require your personal 6-digit PIN as Step 2 after password entry — instant protection on every device.</div>
+            </div>
+            {% if pin_active %}
+            <span style="font-size:11px; font-weight:700; padding:4px 10px; border-radius:999px; background:rgba(57,211,83,0.15); color:#39d353; border:1px solid rgba(57,211,83,0.3);">✓ ACTIVE</span>
+            {% else %}
+            <span style="font-size:11px; font-weight:700; padding:4px 10px; border-radius:999px; background:rgba(216,207,188,0.1); color:var(--muted); border:1px solid rgba(216,207,188,0.2);">NOT SET</span>
+            {% endif %}
+          </div>
+
+          <form action="{{ url_for('set_security_pin_2fa') }}" method="POST" class="auth-form password-form-grid" style="margin:0;">
+            {% if has_password %}
+            <div class="field">
+              <label>Account Password</label>
+              <input type="password" name="current_password" required placeholder="Current password" />
+            </div>
+            {% endif %}
+            <div class="field">
+              <label>{{ 'New 6-Digit Security PIN' if pin_active else '6-Digit Security PIN' }}</label>
+              <input type="password" name="security_pin" required maxlength="6" minlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="e.g. 482910" />
+            </div>
+            <div class="field">
+              <label>Confirm Security PIN</label>
+              <input type="password" name="confirm_security_pin" required maxlength="6" minlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="Repeat 6 digits" />
+            </div>
+            <div style="grid-column: 1 / -1; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <button type="submit" class="btn-primary" style="padding:7px 14px; font-size:12px;">{{ 'Update Security PIN ✓' if pin_active else 'Enable 6-Digit PIN ✓' }}</button>
+            </div>
+          </form>
+
+          {% if pin_active %}
+          <form action="{{ url_for('disable_security_pin_2fa') }}" method="POST" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:10px;">
+            {% if has_password %}
+            <input type="password" name="current_password" required placeholder="Password to remove PIN" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:rgba(15,20,18,0.85); color:var(--ink); font-size:12px;" />
+            {% endif %}
+            <button type="submit" style="background:rgba(255,82,82,0.16); border:1px solid rgba(255,82,82,0.4); color:#ff7979; padding:7px 12px; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer;">Remove Security PIN</button>
+          </form>
+          {% endif %}
+        </div>
+
+        <!-- 3. One-Time Backup Recovery Codes -->
+        <div style="border-bottom:1px solid rgba(216,207,188,0.12); padding-bottom:16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            <div style="font-size:13.5px; font-weight:700; color:var(--ink);">Backup Recovery Codes</div>
+            <div style="font-size:12px; color:var(--muted);">
+              {% if backup_codes_remaining > 0 %}
+                You have <strong style="color:#39d353;">{{ backup_codes_remaining }}</strong> unused one-time recovery code(s) available for emergency login.
+              {% else %}
+                Generate 8 single-use emergency backup codes so you can always recover access.
+              {% endif %}
+            </div>
+          </div>
+          <form action="{{ url_for('regenerate_backup_codes') }}" method="POST" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0;">
+            {% if has_password %}
+            <input type="password" name="current_password" required placeholder="Confirm password" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:rgba(15,20,18,0.85); color:var(--ink); font-size:12px;" />
+            {% endif %}
+            <button type="submit" class="btn-secondary" style="padding:7px 14px; font-size:12px;">↻ {{ 'Regenerate 8 Codes' if backup_codes_remaining > 0 else 'Generate 8 Codes' }}</button>
+          </form>
+        </div>
+
+        <!-- 4. Google OAuth Status Row -->
         {% if google_oauth_enabled or google_connected %}
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border-bottom:1px solid rgba(216,207,188,0.12); padding-bottom:14px;">
           <div>
@@ -170,15 +299,15 @@
         </div>
         {% endif %}
 
-        <!-- Gmail 2-Step Verification Row -->
+        <!-- 5. Gmail / Email 2-Step Verification Row -->
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
           <div>
-            <div style="font-size:13.5px; font-weight:700; color:var(--ink);">2-Step Gmail Mail Verification</div>
+            <div style="font-size:13.5px; font-weight:700; color:var(--ink);">2-Step Email Code Verification</div>
             <div style="font-size:12px; color:var(--muted);">
               {% if email_service_configured %}
                 Sends a verification email with a 6-digit code &amp; confirmation link to {{ user_email }} on password login.
               {% else %}
-                Gmail verification emails activate automatically once your Gmail App Password is added to server settings.
+                Optional email OTP channel activates automatically when SMTP/Resend keys are set on the server. Authenticator App &amp; Security PIN work without SMTP.
               {% endif %}
             </div>
           </div>
@@ -191,26 +320,46 @@
 
         {% if email_service_configured %}
         <div style="border-top:1px solid rgba(216,207,188,0.12); padding-top:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-          {% if two_factor_enabled %}
-          <span style="font-size:12px; color:var(--muted);">Gmail 2-Step Verification is active for password logins.</span>
-          <form action="{{ url_for('toggle_email_2fa') }}" method="POST" style="display:flex; gap:8px; align-items:center; margin:0;">
+          {% if email_2fa_active %}
+          <span style="font-size:12px; color:var(--muted);">Email 2-Step Verification is active for password logins.</span>
+          <form action="{{ url_for('toggle_email_2fa') }}" method="POST" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0;">
             <input type="hidden" name="enable" value="0" />
             {% if has_password %}
             <input type="password" name="current_password" required placeholder="Confirm password" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:rgba(15,20,18,0.85); color:var(--ink); font-size:12px;" />
             {% endif %}
-            <button type="submit" style="background:rgba(255,82,82,0.16); border:1px solid rgba(255,82,82,0.4); color:#ff7979; padding:7px 12px; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer;">Turn Off Gmail 2SV</button>
+            <button type="submit" style="background:rgba(255,82,82,0.16); border:1px solid rgba(255,82,82,0.4); color:#ff7979; padding:7px 12px; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer;">Turn Off Email 2SV</button>
           </form>
           {% else %}
-          <span style="font-size:12px; color:var(--muted);">Turn on 2-Step Gmail Verification to require confirmation mail on login.</span>
+          <span style="font-size:12px; color:var(--muted);">Turn on Email 2-Step Verification to also send an inbox confirmation link &amp; code on login.</span>
           <form action="{{ url_for('toggle_email_2fa') }}" method="POST" style="margin:0;">
             <input type="hidden" name="enable" value="1" />
-            <button type="submit" class="btn-primary" style="padding:7px 14px; font-size:12px;">Enable Gmail 2SV ✓</button>
+            <button type="submit" class="btn-primary" style="padding:7px 14px; font-size:12px;">Enable Email 2SV ✓</button>
           </form>
           {% endif %}
         </div>
         {% endif %}
       </div>
     </div>
+
+    <script>
+      function copyTotpSecret() {
+        const el = document.getElementById('totpSecretCode');
+        if (el && navigator.clipboard) {
+          navigator.clipboard.writeText(el.textContent.trim());
+        }
+      }
+      function copyAllBackupCodes() {
+        const grid = document.getElementById('backupCodesGrid');
+        const btn = document.getElementById('copyBackupCodesBtn');
+        if (!grid) return;
+        const text = Array.from(grid.children).map(c => c.textContent.trim()).join('\n');
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(text).then(() => {
+            if (btn) btn.textContent = '✓ Copied All';
+          });
+        }
+      }
+    </script>
 
     <!-- Account Password Panel -->
     <div class="panel" id="security-password" style="margin-top:24px;">

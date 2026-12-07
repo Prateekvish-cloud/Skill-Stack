@@ -3,6 +3,8 @@ import re
 import json
 import time
 import hmac
+import base64
+import struct
 import hashlib
 import secrets
 import smtplib
@@ -434,6 +436,7 @@ def init_db_tables():
                     two_factor_enabled INTEGER DEFAULT 1,
                     two_factor_method TEXT DEFAULT 'email',
                     two_factor_secret TEXT,
+                    security_pin_hash TEXT,
                     backup_codes_hash TEXT,
                     google_sub TEXT,
                     projects_cleared INTEGER DEFAULT 0,
@@ -726,6 +729,7 @@ def init_db_tables():
                     two_factor_enabled TINYINT(1) DEFAULT 1,
                     two_factor_method VARCHAR(32) DEFAULT 'email',
                     two_factor_secret TEXT,
+                    security_pin_hash TEXT,
                     backup_codes_hash TEXT,
                     google_sub VARCHAR(255),
                     projects_cleared TINYINT(1) DEFAULT 0,
@@ -870,6 +874,7 @@ def init_db_tables():
             ("two_factor_enabled", "INTEGER DEFAULT 1"),
             ("two_factor_method", "VARCHAR(32) DEFAULT 'email'"),
             ("two_factor_secret", "TEXT"),
+            ("security_pin_hash", "TEXT"),
             ("backup_codes_hash", "TEXT"),
             ("google_sub", "TEXT"),
             ("projects_cleared", "INTEGER DEFAULT 0"),
@@ -2430,9 +2435,153 @@ def send_2fa_verification_email(to_email, code, verify_url=None, user_name="Deve
         return False, str(e)
 
 
+def generate_totp_secret(length_bytes=10):
+    """Generate a 16-char uppercase Base32 TOTP secret key (RFC 6238)."""
+    return base64.b32encode(secrets.token_bytes(length_bytes)).decode("ascii").rstrip("=")
+
+
+def generate_totp_code(secret_b32, for_time=None, period=30, digits=6):
+    """Compute a 6-digit RFC 6238 HMAC-SHA1 TOTP code."""
+    cleaned = re.sub(r"[^A-Z2-7]", "", (secret_b32 or "").upper())
+    if not cleaned:
+        return ""
+    cleaned += "=" * ((8 - len(cleaned) % 8) % 8)
+    key = base64.b32decode(cleaned, casefold=True)
+    ts = int(for_time if for_time is not None else time.time())
+    counter = ts // period
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = (struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % (10 ** digits)
+    return str(code_int).zfill(digits)
+
+
+def verify_totp_code(secret_b32, raw_code, window=1):
+    """Verify a 6-digit TOTP code against current +-window time steps safely."""
+    digits = re.sub(r"[^0-9]", "", str(raw_code or ""))
+    if len(digits) != 6 or not (secret_b32 or "").strip():
+        return False
+    now = int(time.time())
+    for step_offset in range(-window, window + 1):
+        expected = generate_totp_code(secret_b32, for_time=now + (step_offset * 30))
+        if expected and hmac.compare_digest(digits, expected):
+            return True
+    return False
+
+
+def build_totp_uri(secret_b32, email):
+    """Build compact otpauth:// TOTP URI for QR setup in Authenticator apps."""
+    label = re.sub(r"[^a-zA-Z0-9._@+-]", "", (email or "developer").strip())[:48] or "developer"
+    return f"otpauth://totp/SkillStack:{urllib.parse.quote(label)}?secret={secret_b32}&issuer=SkillStack"
+
+
+def generate_backup_codes(count=8):
+    """Create one-time 8-char recovery codes and return (plaintext_list, hashed_json)."""
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    plain_codes = []
+    hashed_entries = []
+    for _ in range(count):
+        raw = "".join(secrets.choice(alphabet) for _ in range(8))
+        plain_codes.append(f"{raw[:4]}-{raw[4:]}")
+        salt = secrets.token_hex(6)
+        digest = hashlib.sha256(f"{salt}:{raw}".encode("utf-8")).hexdigest()
+        hashed_entries.append(f"{salt}${digest}")
+    return plain_codes, json.dumps(hashed_entries)
+
+
+def get_backup_code_count(user):
+    """Return number of remaining unused backup recovery codes."""
+    raw = (user or {}).get("backup_codes_hash") or ""
+    if not raw:
+        return 0
+    try:
+        items = json.loads(raw)
+        return len(items) if isinstance(items, list) else 0
+    except Exception:
+        return 0
+
+
+def verify_and_consume_backup_code(user, raw_code):
+    """Verify a single-use backup code and consume it permanently from users.backup_codes_hash."""
+    norm = re.sub(r"[^A-Z0-9]", "", str(raw_code or "").upper())
+    if len(norm) < 6:
+        return False
+    raw = (user or {}).get("backup_codes_hash") or ""
+    if not raw:
+        return False
+    try:
+        items = json.loads(raw)
+        if not isinstance(items, list):
+            return False
+    except Exception:
+        return False
+
+    matched_idx = -1
+    for idx, entry in enumerate(items):
+        if "$" not in str(entry):
+            continue
+        salt, stored_digest = str(entry).split("$", 1)
+        cand = hashlib.sha256(f"{salt}:{norm}".encode("utf-8")).hexdigest()
+        if hmac.compare_digest(cand, stored_digest):
+            matched_idx = idx
+            break
+
+    if matched_idx < 0:
+        return False
+
+    remaining = [val for i, val in enumerate(items) if i != matched_idx]
+    new_json = json.dumps(remaining)
+    db_query("UPDATE users SET backup_codes_hash = %s WHERE id = %s", (new_json, user["id"]), commit=True)
+    user["backup_codes_hash"] = new_json
+    return True
+
+
+def _merge_2fa_method_flag(method_str, flag, enabled):
+    """Add or remove a method flag ('totp', 'pin', 'email') in comma-separated users.two_factor_method."""
+    parts = [p.strip().lower() for p in str(method_str or "").split(",") if p.strip()]
+    order = ["totp", "pin", "email"]
+    active_set = set(parts)
+    if enabled:
+        active_set.add(flag)
+    else:
+        active_set.discard(flag)
+    ordered = [m for m in order if m in active_set]
+    return ",".join(ordered)
+
+
+def get_available_2fa_methods(user):
+    """Return ordered list of usable Step-2 verification methods for an account."""
+    if not user or not user.get("two_factor_enabled"):
+        return []
+    methods = []
+    if (user.get("two_factor_secret") or "").strip():
+        methods.append("totp")
+    if (user.get("security_pin_hash") or "").strip():
+        methods.append("pin")
+    method_flags = {p.strip().lower() for p in str(user.get("two_factor_method") or "email").split(",") if p.strip()}
+    if "email" in method_flags and is_email_service_configured():
+        methods.append("email")
+    return methods
+
+
+def _ensure_backup_codes_for_user(user_id, user_row):
+    """Ensure user has backup recovery codes generated; flash/session once on first creation."""
+    if get_backup_code_count(user_row) == 0:
+        plain_codes, hashed_json = generate_backup_codes(8)
+        db_query("UPDATE users SET backup_codes_hash = %s WHERE id = %s", (hashed_json, user_id), commit=True)
+        session["newly_generated_backup_codes"] = plain_codes
+        return plain_codes
+    return None
+
+
 def _trusted_device_fingerprint(user):
-    """Fingerprint bound to password and 2FA toggle so password resets revoke trusted devices."""
-    raw = f"{user.get('password_hash', '')}:{user.get('two_factor_enabled', 1)}"
+    """Fingerprint bound to password and active 2FA config so changes revoke prior trusted devices."""
+    raw = (
+        f"{user.get('password_hash', '')}:"
+        f"{user.get('two_factor_enabled', 1)}:"
+        f"{(user.get('two_factor_secret') or '')[:8]}:"
+        f"{(user.get('security_pin_hash') or '')[:12]}"
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
 
@@ -2512,28 +2661,38 @@ def create_email_verification_record(user):
 
 
 def start_2fa_challenge(user, pending_reset_hash=None):
-    """Create email login challenge, send verification email, and redirect to Step 2."""
+    """Create Step-2 challenge record (Authenticator, Security PIN, and/or Email) and redirect to Step 2."""
     clear_pending_2fa()
+    methods = get_available_2fa_methods(user)
+    if not methods:
+        complete_student_login(user)
+        return redirect(url_for("dashboard"))
+
     row, raw_token, otp_code = create_email_verification_record(user)
     if not row:
-        flash("Could not start email verification. Please try again.", "error")
+        flash("Could not start two-step verification. Please try again.", "error")
         return redirect(url_for("login"))
 
-    verify_url = url_for("verify_email_link", token=raw_token, _external=True)
-    if os.getenv("ASYNC_EMAIL", "").strip() == "1":
-        submit_bg_task(
-            send_2fa_verification_email,
-            user["email"],
-            otp_code,
-            verify_url=verify_url,
-            user_name=user.get("name", "Developer")
-        )
-    else:
-        ok, err_msg = send_2fa_verification_email(user["email"], otp_code, verify_url=verify_url, user_name=user.get("name", "Developer"))
-        if not ok:
-            db_query("DELETE FROM email_login_verifications WHERE id = %s", (row["id"],), commit=True)
-            flash(f"Could not send verification email to {mask_email(user['email'])}: {err_msg}", "error")
-            return redirect(url_for("login"))
+    email_sent = False
+    if "email" in methods and user.get("email"):
+        verify_url = url_for("verify_email_link", token=raw_token, _external=True)
+        if os.getenv("ASYNC_EMAIL", "").strip() == "1":
+            submit_bg_task(
+                send_2fa_verification_email,
+                user["email"],
+                otp_code,
+                verify_url=verify_url,
+                user_name=user.get("name", "Developer")
+            )
+            email_sent = True
+        else:
+            ok, err_msg = send_2fa_verification_email(user["email"], otp_code, verify_url=verify_url, user_name=user.get("name", "Developer"))
+            if ok:
+                email_sent = True
+            elif len(methods) == 1:
+                db_query("DELETE FROM email_login_verifications WHERE id = %s", (row["id"],), commit=True)
+                flash(f"Could not send verification email to {mask_email(user['email'])}: {err_msg}", "error")
+                return redirect(url_for("login"))
 
     session["pending_email_2fa_id"] = row["id"]
     session["pending_email_2fa_uid"] = user["id"]
@@ -2541,7 +2700,12 @@ def start_2fa_challenge(user, pending_reset_hash=None):
     if pending_reset_hash:
         session["pending_reset_password_hash"] = pending_reset_hash
 
-    flash(f"Verification mail sent to {mask_email(user['email'])}. Check your inbox to verify it's you!", "success")
+    if methods[0] == "totp":
+        flash("Step 2: Enter the 6-digit code from your Authenticator App to finish signing in.", "success")
+    elif methods[0] == "pin":
+        flash("Step 2: Enter your 6-digit Security PIN to verify it's you.", "success")
+    elif email_sent:
+        flash(f"Verification mail sent to {mask_email(user['email'])}. Check your inbox to verify it's you!", "success")
     return redirect(url_for("verify_2fa"))
 
 
@@ -2615,20 +2779,19 @@ def login():
             except Exception:
                 pass
 
-        # Step 2: 2-Step Email Verification while logging in
-        if matched_user.get("two_factor_enabled") and not is_trusted_device(matched_user, request.cookies.get("skillstack_2fa_trust")):
-            if is_email_service_configured():
-                return start_2fa_challenge(matched_user)
-            else:
-                complete_student_login(matched_user)
-                flash(
-                    f"Welcome back, {matched_user['name']}! Configure SMTP or Resend keys in Environment Settings to enable live Email 2-Step Verification.",
-                    "success"
-                )
-                return redirect(url_for("dashboard"))
+        # Step 2: Enforce active 2-Step Verification (Authenticator App, Security PIN, or Email)
+        active_methods = get_available_2fa_methods(matched_user)
+        if active_methods and not is_trusted_device(matched_user, request.cookies.get("skillstack_2fa_trust")):
+            return start_2fa_challenge(matched_user)
 
         complete_student_login(matched_user)
-        flash(f"Welcome back, {matched_user['name']}!", "success")
+        if not active_methods:
+            flash(
+                f"Welcome back, {matched_user['name']}! Tip: Activate Authenticator App or a 6-Digit Security PIN in My Profile to protect logins.",
+                "success"
+            )
+        else:
+            flash(f"Welcome back, {matched_user['name']}!", "success")
         return redirect(url_for("dashboard"))
 
     return render_template("login.html")
@@ -2650,23 +2813,47 @@ def verify_2fa():
         flash("Your verification code expired. Please log in again.", "error")
         return redirect(url_for("login"))
 
+    methods = get_available_2fa_methods(user)
+    has_backup = get_backup_code_count(user) > 0
+    allowed_methods = list(methods) + (["backup"] if has_backup else [])
+    if not allowed_methods:
+        clear_pending_2fa()
+        flash("Two-step verification methods are not active on this account.", "error")
+        return redirect(url_for("login"))
+
     pending_reset = bool(session.get("pending_reset_password_hash"))
     attempts = int(row.get("attempts", 0))
+    req_method = (request.form.get("verify_method") if request.method == "POST" else request.args.get("method")) or ""
+    active_method = req_method if req_method in allowed_methods else allowed_methods[0]
 
-    # If approved via email button in another tab/device, finish sign-in immediately
-    if row.get("approved"):
+    # If approved via email link button in another tab/device, finish sign-in immediately
+    if row.get("approved") and "email" in methods:
         db_query("UPDATE email_login_verifications SET used = 1 WHERE id = %s", (row["id"],), commit=True)
         reset_hash = session.get("pending_reset_password_hash")
         if reset_hash:
             db_query("UPDATE users SET password_hash = %s WHERE id = %s", (reset_hash, user["id"]), commit=True)
         clear_pending_2fa()
         complete_student_login(user)
-        flash(f"Email verified! Welcome back, {user['name']}.", "success")
+        flash(f"Verification approved! Welcome back, {user['name']}.", "success")
         return redirect(url_for("dashboard"))
+
+    def _render_2fa(sel_method):
+        return render_template(
+            "verify_2fa.html",
+            masked_email=mask_email(user.get("email") or ""),
+            attempts_left=max(0, 5 - attempts),
+            pending_reset=pending_reset,
+            verified_tab_only=False,
+            methods=methods,
+            has_backup=has_backup,
+            backup_remaining=get_backup_code_count(user),
+            active_method=sel_method,
+            google_oauth_enabled=is_google_oauth_configured(),
+        )
 
     if request.method == "POST":
         action = request.form.get("action", "verify")
-        if action == "resend":
+        if action == "resend" and "email" in methods:
             last_sent = int(session.get("pending_email_2fa_sent_at", 0))
             now_ts = int(time.time())
             if now_ts - last_sent < 30:
@@ -2690,31 +2877,38 @@ def verify_2fa():
                     "success" if ok else "error"
                 )
                 attempts = 0
-            return render_template(
-                "verify_2fa.html",
-                masked_email=mask_email(user["email"]),
-                attempts_left=max(0, 5 - attempts),
-                pending_reset=pending_reset,
-                verified_tab_only=False,
-            )
+            return _render_2fa("email")
 
         if attempts >= 5:
             clear_pending_2fa()
             flash("Too many failed verification attempts. Please log in again.", "error")
             return redirect(url_for("login"))
 
-        raw_code = re.sub(r"[^0-9]", "", request.form.get("code", ""))
-        if len(raw_code) != 6:
-            flash("Please enter the 6-digit verification code sent to your email.", "error")
-            return render_template(
-                "verify_2fa.html",
-                masked_email=mask_email(user["email"]),
-                attempts_left=max(0, 5 - attempts),
-                pending_reset=pending_reset,
-                verified_tab_only=False,
-            )
+        raw_input = (request.form.get("code") or "").strip()
+        raw_digits = re.sub(r"[^0-9]", "", raw_input)
 
-        if check_password_hash(row["otp_hash"], raw_code):
+        if active_method == "backup":
+            if len(re.sub(r"[^A-Za-z0-9]", "", raw_input)) < 6:
+                flash("Please enter your 8-character backup recovery code.", "error")
+                return _render_2fa(active_method)
+            verified_ok = verify_and_consume_backup_code(user, raw_input)
+        elif active_method == "totp":
+            if len(raw_digits) != 6:
+                flash("Please enter the 6-digit code shown in your Authenticator app.", "error")
+                return _render_2fa(active_method)
+            verified_ok = verify_totp_code(user.get("two_factor_secret"), raw_digits)
+        elif active_method == "pin":
+            if len(raw_digits) != 6:
+                flash("Please enter your 6-digit Security PIN.", "error")
+                return _render_2fa(active_method)
+            verified_ok = bool(user.get("security_pin_hash")) and verify_user_password(user["security_pin_hash"], raw_digits)
+        else:
+            if len(raw_digits) != 6:
+                flash("Please enter the 6-digit verification code sent to your email.", "error")
+                return _render_2fa("email")
+            verified_ok = check_password_hash(row["otp_hash"], raw_digits)
+
+        if verified_ok:
             db_query("UPDATE email_login_verifications SET approved = 1, used = 1 WHERE id = %s", (row["id"],), commit=True)
             reset_hash = session.get("pending_reset_password_hash")
             if reset_hash:
@@ -2725,13 +2919,17 @@ def verify_2fa():
             complete_student_login(user)
 
             flash(
-                f"Password updated and email verified! Welcome back, {user['name']}."
+                f"Password updated & 2-step verified! Welcome back, {user['name']}."
                 if reset_hash
-                else f"Email verified! Welcome back, {user['name']}.",
+                else (
+                    f"Backup recovery code accepted! {get_backup_code_count(user)} code(s) remaining. Welcome back, {user['name']}."
+                    if active_method == "backup"
+                    else f"2-step verification approved! Welcome back, {user['name']}."
+                ),
                 "success"
             )
             resp = make_response(redirect(url_for("dashboard")))
-            if request.form.get("trust_device"):
+            if not reset_hash and request.form.get("trust_device"):
                 resp.set_cookie(
                     "skillstack_2fa_trust",
                     make_trusted_device_token(user, days=30),
@@ -2746,18 +2944,11 @@ def verify_2fa():
             if attempts >= 5:
                 db_query("UPDATE email_login_verifications SET used = 1 WHERE id = %s", (row["id"],), commit=True)
                 clear_pending_2fa()
-                flash("Too many incorrect verification codes. Please log in again.", "error")
+                flash("Too many incorrect verification attempts. Please log in again.", "error")
                 return redirect(url_for("login"))
             flash(f"Invalid verification code. {5 - attempts} attempt(s) remaining.", "error")
 
-    return render_template(
-        "verify_2fa.html",
-        masked_email=mask_email(user["email"]),
-        attempts_left=max(0, 5 - attempts),
-        pending_reset=pending_reset,
-        verified_tab_only=False,
-        google_oauth_enabled=is_google_oauth_configured(),
-    )
+    return _render_2fa(active_method)
 
 
 @app.route("/verify-email-link/<token>")
@@ -2865,8 +3056,8 @@ def forgot_password():
         new_hash = generate_password_hash(new_password)
         primary_user = users[0]
 
-        # Require Email 2-Step Verification before resetting password when Email 2SV is active & configured
-        if primary_user.get("two_factor_enabled") and is_email_service_configured():
+        # Require Step-2 Verification before resetting password whenever any 2FA method is active
+        if get_available_2fa_methods(primary_user):
             return start_2fa_challenge(primary_user, pending_reset_hash=new_hash)
 
         for u in users:
@@ -3422,7 +3613,7 @@ def dashboard():
 
     # Fetch real user profile fields from DB (always prefer authoritative DB name & slug)
     db_user = db_query(
-        "SELECT id, name, slug, email, headline, college, location, two_factor_enabled, google_sub FROM users WHERE id = %s LIMIT 1",
+        "SELECT id, name, slug, email, headline, college, location, two_factor_enabled, two_factor_method, two_factor_secret, security_pin_hash, google_sub FROM users WHERE id = %s LIMIT 1",
         (user_id,),
         fetchone=True
     ) or {}
@@ -3559,6 +3750,7 @@ def dashboard():
         upcoming_contests=upcoming_contests,
         active_page="dashboard",
         two_factor_enabled=bool(db_user.get("two_factor_enabled")),
+        has_active_2fa=bool(get_available_2fa_methods(db_user)),
         email_service_configured=is_email_service_configured(),
         google_connected=bool(db_user.get("google_sub")),
         is_admin=session.get("is_admin", True)
@@ -4766,6 +4958,21 @@ def user_profile():
     user_email = db_user.get("email") or ""
     has_password = bool(db_user.get("password_hash"))
     google_connected = bool(db_user.get("google_sub"))
+    totp_active = bool(two_factor_enabled and (db_user.get("two_factor_secret") or "").strip())
+    pin_active = bool(two_factor_enabled and (db_user.get("security_pin_hash") or "").strip())
+    method_flags = {p.strip().lower() for p in str(db_user.get("two_factor_method") or "email").split(",") if p.strip()}
+    email_2fa_active = bool(two_factor_enabled and is_email_service_configured() and ("email" in method_flags))
+    has_active_2fa = bool(totp_active or pin_active or email_2fa_active)
+    backup_codes_remaining = get_backup_code_count(db_user)
+    new_backup_codes = session.pop("newly_generated_backup_codes", None)
+
+    totp_setup_secret = ""
+    totp_qr_svg = ""
+    if not totp_active:
+        totp_setup_secret = session.get("pending_totp_secret") or generate_totp_secret()
+        session["pending_totp_secret"] = totp_setup_secret
+        totp_uri = build_totp_uri(totp_setup_secret, user_email or profile_data["username"])
+        totp_qr_svg = generate_qr_svg(totp_uri, dark_color="#11120D", light_color="#FFFBF4", margin=2)
 
     return render_template(
         "profile.html",
@@ -4773,12 +4980,173 @@ def user_profile():
         profile=profile_data,
         active_page="profile",
         two_factor_enabled=two_factor_enabled,
+        totp_active=totp_active,
+        pin_active=pin_active,
+        email_2fa_active=email_2fa_active,
+        has_active_2fa=has_active_2fa,
+        totp_setup_secret=totp_setup_secret,
+        totp_qr_svg=totp_qr_svg,
+        backup_codes_remaining=backup_codes_remaining,
+        new_backup_codes=new_backup_codes,
         user_email=user_email,
         email_service_configured=is_email_service_configured(),
         google_connected=google_connected,
         google_oauth_enabled=is_google_oauth_configured(),
         has_password=has_password,
     )
+
+
+@app.route("/security/2fa/totp/rotate", methods=["POST"])
+@login_required
+def rotate_pending_totp():
+    """Generate a fresh pending TOTP secret key & QR before setup confirmation."""
+    session["pending_totp_secret"] = generate_totp_secret()
+    flash("Generated a fresh Authenticator secret & QR code.", "success")
+    return redirect(url_for("user_profile") + "#security-2fa")
+
+
+@app.route("/security/2fa/totp/setup", methods=["POST"])
+@login_required
+def setup_totp_2fa():
+    """Confirm Authenticator App 6-digit code and activate TOTP 2-Step Verification."""
+    user_id = session.get("user_id")
+    user = db_query("SELECT * FROM users WHERE id = %s", (user_id,), fetchone=True)
+    if not user:
+        flash("Account not found.", "error")
+        return redirect(url_for("user_profile") + "#security-2fa")
+
+    pending_secret = (session.get("pending_totp_secret") or "").strip()
+    code = re.sub(r"[^0-9]", "", request.form.get("totp_code", ""))
+    if not pending_secret or len(code) != 6 or not verify_totp_code(pending_secret, code, window=1):
+        flash("Invalid 6-digit Authenticator code. Scan the QR code and enter the current 6-digit code from your app.", "error")
+        return redirect(url_for("user_profile") + "#security-2fa")
+
+    new_method = _merge_2fa_method_flag(user.get("two_factor_method"), "totp", True)
+    db_query(
+        "UPDATE users SET two_factor_enabled = 1, two_factor_method = %s, two_factor_secret = %s WHERE id = %s",
+        (new_method, pending_secret, user_id),
+        commit=True
+    )
+    session.pop("pending_totp_secret", None)
+    _ensure_backup_codes_for_user(user_id, user)
+    flash("Authenticator App 2-Step Verification is now ACTIVE! Save your backup recovery codes below.", "success")
+    return redirect(url_for("user_profile") + "#security-2fa")
+
+
+@app.route("/security/2fa/totp/disable", methods=["POST"])
+@login_required
+def disable_totp_2fa():
+    """Disable Authenticator App 2-Step Verification with password check."""
+    user_id = session.get("user_id")
+    user = db_query("SELECT * FROM users WHERE id = %s", (user_id,), fetchone=True)
+    if not user:
+        return redirect(url_for("user_profile") + "#security-2fa")
+
+    current_pw = request.form.get("current_password", "")
+    stored_hash = user.get("password_hash") or ""
+    if stored_hash and not verify_user_password(stored_hash, current_pw):
+        flash("Incorrect password. Confirm your password to disable Authenticator App 2FA.", "error")
+        return redirect(url_for("user_profile") + "#security-2fa")
+
+    new_method = _merge_2fa_method_flag(user.get("two_factor_method"), "totp", False)
+    still_active = 1 if (new_method or (user.get("security_pin_hash") or "").strip()) else 0
+    db_query(
+        "UPDATE users SET two_factor_secret = NULL, two_factor_method = %s, two_factor_enabled = %s WHERE id = %s",
+        (new_method, still_active, user_id),
+        commit=True
+    )
+    flash("Authenticator App 2-Step Verification disabled.", "success")
+    resp = make_response(redirect(url_for("user_profile") + "#security-2fa"))
+    resp.delete_cookie("skillstack_2fa_trust")
+    return resp
+
+
+@app.route("/security/2fa/pin/set", methods=["POST"])
+@login_required
+def set_security_pin_2fa():
+    """Set or update a 6-digit Security PIN for instant 2-Step Verification."""
+    user_id = session.get("user_id")
+    user = db_query("SELECT * FROM users WHERE id = %s", (user_id,), fetchone=True)
+    if not user:
+        return redirect(url_for("user_profile") + "#security-2fa")
+
+    current_pw = request.form.get("current_password", "")
+    stored_hash = user.get("password_hash") or ""
+    if stored_hash and not verify_user_password(stored_hash, current_pw):
+        flash("Incorrect current password. Verify your password to save a Security PIN.", "error")
+        return redirect(url_for("user_profile") + "#security-2fa")
+
+    pin = re.sub(r"[^0-9]", "", request.form.get("security_pin", ""))
+    confirm_pin = re.sub(r"[^0-9]", "", request.form.get("confirm_security_pin", ""))
+    if len(pin) != 6:
+        flash("Security PIN must be exactly 6 digits.", "error")
+        return redirect(url_for("user_profile") + "#security-2fa")
+    if pin != confirm_pin:
+        flash("Security PINs do not match.", "error")
+        return redirect(url_for("user_profile") + "#security-2fa")
+
+    pin_hash = generate_password_hash(pin)
+    new_method = _merge_2fa_method_flag(user.get("two_factor_method"), "pin", True)
+    db_query(
+        "UPDATE users SET security_pin_hash = %s, two_factor_enabled = 1, two_factor_method = %s WHERE id = %s",
+        (pin_hash, new_method, user_id),
+        commit=True
+    )
+    _ensure_backup_codes_for_user(user_id, user)
+    flash("6-Digit Security PIN saved! Step 2 PIN verification is now active on every login.", "success")
+    resp = make_response(redirect(url_for("user_profile") + "#security-2fa"))
+    resp.delete_cookie("skillstack_2fa_trust")
+    return resp
+
+
+@app.route("/security/2fa/pin/disable", methods=["POST"])
+@login_required
+def disable_security_pin_2fa():
+    """Disable 6-digit Security PIN 2-Step Verification with password check."""
+    user_id = session.get("user_id")
+    user = db_query("SELECT * FROM users WHERE id = %s", (user_id,), fetchone=True)
+    if not user:
+        return redirect(url_for("user_profile") + "#security-2fa")
+
+    current_pw = request.form.get("current_password", "")
+    stored_hash = user.get("password_hash") or ""
+    if stored_hash and not verify_user_password(stored_hash, current_pw):
+        flash("Incorrect password. Confirm your password to turn off your Security PIN.", "error")
+        return redirect(url_for("user_profile") + "#security-2fa")
+
+    new_method = _merge_2fa_method_flag(user.get("two_factor_method"), "pin", False)
+    still_active = 1 if (new_method or (user.get("two_factor_secret") or "").strip()) else 0
+    db_query(
+        "UPDATE users SET security_pin_hash = NULL, two_factor_method = %s, two_factor_enabled = %s WHERE id = %s",
+        (new_method, still_active, user_id),
+        commit=True
+    )
+    flash("Security PIN 2-Step Verification turned off.", "success")
+    resp = make_response(redirect(url_for("user_profile") + "#security-2fa"))
+    resp.delete_cookie("skillstack_2fa_trust")
+    return resp
+
+
+@app.route("/security/2fa/backup/regenerate", methods=["POST"])
+@login_required
+def regenerate_backup_codes():
+    """Regenerate 8 single-use backup recovery codes."""
+    user_id = session.get("user_id")
+    user = db_query("SELECT * FROM users WHERE id = %s", (user_id,), fetchone=True)
+    if not user:
+        return redirect(url_for("user_profile") + "#security-2fa")
+
+    current_pw = request.form.get("current_password", "")
+    stored_hash = user.get("password_hash") or ""
+    if stored_hash and not verify_user_password(stored_hash, current_pw):
+        flash("Incorrect password. Confirm your password to generate fresh backup codes.", "error")
+        return redirect(url_for("user_profile") + "#security-2fa")
+
+    plain_codes, hashed_json = generate_backup_codes(8)
+    db_query("UPDATE users SET backup_codes_hash = %s WHERE id = %s", (hashed_json, user_id), commit=True)
+    session["newly_generated_backup_codes"] = plain_codes
+    flash("Generated 8 new one-time backup recovery codes. Store them safely!", "success")
+    return redirect(url_for("user_profile") + "#security-2fa")
 
 
 @app.route("/security/2fa/test-email", methods=["POST"])
@@ -4816,9 +5184,10 @@ def toggle_email_2fa():
 
     enable = request.form.get("enable") == "1"
     if enable:
+        new_method = _merge_2fa_method_flag(user.get("two_factor_method"), "email", True)
         db_query(
-            "UPDATE users SET two_factor_enabled = 1, two_factor_method = 'email' WHERE id = %s",
-            (user_id,),
+            "UPDATE users SET two_factor_enabled = 1, two_factor_method = %s WHERE id = %s",
+            (new_method, user_id),
             commit=True
         )
         flash("Email 2-Step Verification is now ACTIVE on login.", "success")
@@ -4830,9 +5199,11 @@ def toggle_email_2fa():
         flash("Incorrect password. Confirm your password to turn off Email 2-Step Verification.", "error")
         return redirect(url_for("user_profile") + "#security-2fa")
 
+    new_method = _merge_2fa_method_flag(user.get("two_factor_method"), "email", False)
+    still_active = 1 if (new_method or (user.get("two_factor_secret") or "").strip() or (user.get("security_pin_hash") or "").strip()) else 0
     db_query(
-        "UPDATE users SET two_factor_enabled = 0, two_factor_method = 'email' WHERE id = %s",
-        (user_id,),
+        "UPDATE users SET two_factor_enabled = %s, two_factor_method = %s WHERE id = %s",
+        (still_active, new_method, user_id),
         commit=True
     )
     flash("Email 2-Step Verification has been turned off.", "success")

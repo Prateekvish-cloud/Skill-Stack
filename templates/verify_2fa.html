@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Email Verification — Skill Stack{% endblock %}
+{% block title %}2-Step Verification — Skill Stack{% endblock %}
 
 {% block content %}
 <div class="auth-screen">
-  <div class="auth-card auth-card-login" style="max-width:440px; width:100%;">
+  <div class="auth-card auth-card-login" style="max-width:450px; width:100%;">
 
     <!-- Brand & Step Indicator -->
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
@@ -13,12 +13,12 @@
       </span>
     </div>
 
-    <div style="width:48px; height:48px; border-radius:14px; background:rgba(255,167,38,0.14); border:1px solid rgba(255,167,38,0.35); display:flex; align-items:center; justify-content:center; font-size:22px; margin-bottom:12px;">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffa726" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+    <div style="width:48px; height:48px; border-radius:14px; background:rgba(255,167,38,0.14); border:1px solid rgba(255,167,38,0.35); display:flex; align-items:center; justify-content:center; margin-bottom:12px;">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffa726" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
     </div>
 
     {% if verified_tab_only %}
-    <h1 class="auth-title" style="margin:0 0 6px 0;">Email Verified ✓</h1>
+    <h1 class="auth-title" style="margin:0 0 6px 0;">Verification Approved ✓</h1>
     <p class="auth-sub" style="margin-bottom:18px;">
       We confirmed it is you! Your sign-in for <strong style="color:var(--ink);">{{ masked_email }}</strong> has been approved. You can now close this page or return to your login window.
     </p>
@@ -26,14 +26,37 @@
       Go to Login ↗
     </a>
     {% else %}
-    <h1 class="auth-title" style="margin:0 0 4px 0;">Check Your Email</h1>
-    <p class="auth-sub" style="margin-bottom:16px;">
-      {% if pending_reset %}
+    <h1 class="auth-title" style="margin:0 0 4px 0;">Two-Step Verification</h1>
+    <p class="auth-sub" id="twoFaSubtitle" style="margin-bottom:14px;">
+      {% if active_method == 'totp' %}
+        Enter the 6-digit code from your <strong style="color:var(--ink);">Authenticator App</strong> to verify <strong style="color:var(--ink);">{{ masked_email }}</strong>.
+      {% elif active_method == 'pin' %}
+        Enter your personal <strong style="color:var(--ink);">6-digit Security PIN</strong> to verify <strong style="color:var(--ink);">{{ masked_email }}</strong>.
+      {% elif active_method == 'backup' %}
+        Enter one of your single-use <strong style="color:var(--ink);">Backup Recovery Codes</strong> ({{ backup_remaining }} remaining).
+      {% elif pending_reset %}
         We sent a verification mail to <strong style="color:var(--ink);">{{ masked_email }}</strong> to confirm your password reset.
       {% else %}
-        We sent a verification mail to <strong style="color:var(--ink);">{{ masked_email }}</strong>. Click the <strong>"Verify It's Me"</strong> button in the email, or enter the 6-digit code below.
+        We sent a verification mail to <strong style="color:var(--ink);">{{ masked_email }}</strong>. Click <strong>"Verify It's Me"</strong> in the email or enter the 6-digit code below.
       {% endif %}
     </p>
+
+    {% if (methods|length + (1 if has_backup else 0)) > 1 %}
+    <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px;" id="methodTabs">
+      {% if 'totp' in methods %}
+      <button type="button" class="btn-secondary method-tab-btn" data-method="totp" onclick="switchVerifyMethod('totp')" style="flex:1 1 auto; padding:6px 10px; font-size:11.5px; min-height:36px;">Authenticator</button>
+      {% endif %}
+      {% if 'pin' in methods %}
+      <button type="button" class="btn-secondary method-tab-btn" data-method="pin" onclick="switchVerifyMethod('pin')" style="flex:1 1 auto; padding:6px 10px; font-size:11.5px; min-height:36px;">Security PIN</button>
+      {% endif %}
+      {% if 'email' in methods %}
+      <button type="button" class="btn-secondary method-tab-btn" data-method="email" onclick="switchVerifyMethod('email')" style="flex:1 1 auto; padding:6px 10px; font-size:11.5px; min-height:36px;">Email Code</button>
+      {% endif %}
+      {% if has_backup %}
+      <button type="button" class="btn-secondary method-tab-btn" data-method="backup" onclick="switchVerifyMethod('backup')" style="flex:1 1 auto; padding:6px 10px; font-size:11.5px; min-height:36px;">Backup Code</button>
+      {% endif %}
+    </div>
+    {% endif %}
 
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% if messages %}
@@ -45,30 +68,33 @@
       {% endif %}
     {% endwith %}
 
-    <div id="liveWaitBanner" style="background:rgba(57,211,83,0.08); border:1px solid rgba(57,211,83,0.22); border-radius:10px; padding:10px 12px; font-size:12px; color:var(--muted); margin-bottom:16px; display:flex; align-items:center; gap:9px;">
+    <div id="liveWaitBanner" style="display:{{ 'flex' if active_method == 'email' else 'none' }}; background:rgba(57,211,83,0.08); border:1px solid rgba(57,211,83,0.22); border-radius:10px; padding:10px 12px; font-size:12px; color:var(--muted); margin-bottom:16px; align-items:center; gap:9px;">
       <span style="width:8px; height:8px; border-radius:50%; background:#39d353; display:inline-block; flex-shrink:0;"></span>
-      <span>Waiting for verification from your inbox — clicking the link in your mail signs you in automatically.</span>
+      <span>Waiting for email verification — clicking the link in your mail signs you in automatically.</span>
     </div>
 
     <form method="POST" action="{{ url_for('verify_2fa') }}" class="auth-form">
       <input type="hidden" name="action" value="verify" />
+      <input type="hidden" name="verify_method" id="verifyMethodInput" value="{{ active_method }}" />
 
       <div class="field">
         <div style="display:flex; justify-content:space-between; align-items:center;">
-          <label for="otpCodeInput">6-Digit Email Code</label>
+          <label for="otpCodeInput" id="verifyCodeLabel">
+            {% if active_method == 'totp' %}Authenticator 6-Digit Code{% elif active_method == 'pin' %}6-Digit Security PIN{% elif active_method == 'backup' %}8-Character Backup Code{% else %}6-Digit Email Code{% endif %}
+          </label>
           <span style="font-size:11px; color:var(--muted);">{{ attempts_left }} attempt(s) left</span>
         </div>
         <input
-          type="text"
+          type="{{ 'password' if active_method == 'pin' else 'text' }}"
           id="otpCodeInput"
           name="code"
           required
           autofocus
-          maxlength="6"
-          inputmode="numeric"
+          maxlength="{{ 9 if active_method == 'backup' else 6 }}"
+          inputmode="{{ 'text' if active_method == 'backup' else 'numeric' }}"
           autocomplete="one-time-code"
-          placeholder="000000"
-          style="text-align:center; font-family:monospace; font-size:22px; font-weight:800; letter-spacing:8px; padding:13px;"
+          placeholder="{{ 'XXXX-XXXX' if active_method == 'backup' else '000000' }}"
+          style="text-align:center; font-family:monospace; font-size:22px; font-weight:800; letter-spacing:{{ '4px' if active_method == 'backup' else '8px' }}; padding:13px;"
         />
       </div>
 
@@ -80,16 +106,19 @@
       {% endif %}
 
       <button type="submit" class="btn-primary auth-btn-full" style="font-weight:700;">
-        Verify Code &amp; Sign In ↗
+        Verify &amp; Sign In ↗
       </button>
     </form>
 
-    <form method="POST" action="{{ url_for('verify_2fa') }}" style="margin-top:10px;">
+    {% if 'email' in methods %}
+    <form method="POST" action="{{ url_for('verify_2fa') }}" id="resendEmailForm" style="margin-top:10px; display:{{ 'block' if active_method == 'email' else 'none' }};">
       <input type="hidden" name="action" value="resend" />
+      <input type="hidden" name="verify_method" value="email" />
       <button type="submit" style="width:100%; background:rgba(216,207,188,0.08); border:1px solid rgba(216,207,188,0.22); color:var(--ink); padding:9px; border-radius:10px; font-size:12px; font-weight:600; cursor:pointer;">
         ↻ Resend Verification Mail
       </button>
     </form>
+    {% endif %}
 
     {% if google_oauth_enabled %}
     <a href="{{ url_for('google_login') }}" style="display:flex; align-items:center; justify-content:center; gap:8px; width:100%; margin-top:10px; padding:9px; border-radius:10px; background:#ffffff; color:#1f1f1f; font-size:12px; font-weight:700; text-decoration:none; box-sizing:border-box;">
@@ -98,7 +127,7 @@
     {% endif %}
 
     <div class="auth-footer-links" style="margin-top:18px; padding-top:14px; border-top:1px solid rgba(216,207,188,0.12); font-size:12px;">
-      <span style="color:var(--muted);">Code expires in 10 minutes</span>
+      <span style="color:var(--muted);">Session expires in 10 minutes</span>
       <a href="{{ url_for('cancel_2fa') }}" style="color:#ffa726; font-weight:600;">← Back to Login</a>
     </div>
     {% endif %}
@@ -108,6 +137,83 @@
 
 {% if not verified_tab_only %}
 <script>
+  const methodMeta = {
+    totp: {
+      label: 'Authenticator 6-Digit Code',
+      subtitle: 'Enter the 6-digit code shown in your Authenticator App.',
+      type: 'text',
+      maxLength: 6,
+      inputMode: 'numeric',
+      placeholder: '000000',
+      spacing: '8px'
+    },
+    pin: {
+      label: '6-Digit Security PIN',
+      subtitle: 'Enter your personal 6-digit Security PIN.',
+      type: 'password',
+      maxLength: 6,
+      inputMode: 'numeric',
+      placeholder: '000000',
+      spacing: '8px'
+    },
+    email: {
+      label: '6-Digit Email Code',
+      subtitle: 'Enter the 6-digit verification code sent to your inbox, or click the link in the email.',
+      type: 'text',
+      maxLength: 6,
+      inputMode: 'numeric',
+      placeholder: '000000',
+      spacing: '8px'
+    },
+    backup: {
+      label: '8-Character Backup Code',
+      subtitle: 'Enter one unused single-use recovery code from your saved backup list.',
+      type: 'text',
+      maxLength: 9,
+      inputMode: 'text',
+      placeholder: 'XXXX-XXXX',
+      spacing: '4px'
+    }
+  };
+
+  function highlightActiveTab(m) {
+    document.querySelectorAll('.method-tab-btn').forEach(function(btn) {
+      const active = btn.getAttribute('data-method') === m;
+      btn.classList.toggle('btn-primary', active);
+      btn.classList.toggle('btn-secondary', !active);
+    });
+  }
+
+  window.switchVerifyMethod = function(m) {
+    const meta = methodMeta[m];
+    if (!meta) return;
+    document.getElementById('verifyMethodInput').value = m;
+    document.getElementById('verifyCodeLabel').textContent = meta.label;
+    const sub = document.getElementById('twoFaSubtitle');
+    if (sub) sub.textContent = meta.subtitle;
+
+    const inp = document.getElementById('otpCodeInput');
+    if (inp) {
+      inp.type = meta.type;
+      inp.maxLength = meta.maxLength;
+      inp.inputMode = meta.inputMode;
+      inp.placeholder = meta.placeholder;
+      inp.style.letterSpacing = meta.spacing;
+      inp.value = '';
+      inp.focus();
+    }
+
+    const emailBanner = document.getElementById('liveWaitBanner');
+    if (emailBanner) emailBanner.style.display = (m === 'email') ? 'flex' : 'none';
+    const resendForm = document.getElementById('resendEmailForm');
+    if (resendForm) resendForm.style.display = (m === 'email') ? 'block' : 'none';
+
+    highlightActiveTab(m);
+  };
+
+  highlightActiveTab("{{ active_method }}");
+
+  {% if 'email' in methods %}
   (function pollEmailApproval() {
     setInterval(function() {
       fetch("{{ url_for('api_2fa_status') }}", { credentials: 'same-origin' })
@@ -122,6 +228,7 @@
         .catch(function() {});
     }, 2200);
   })();
+  {% endif %}
 </script>
 {% endif %}
 {% endblock %}
