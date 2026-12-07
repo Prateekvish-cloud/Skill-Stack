@@ -19,6 +19,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 import mysql.connector
 from mysql.connector import Error
 from dotenv import load_dotenv
+from qr_svg import generate_qr_svg
 
 try:
     import psycopg2
@@ -3120,6 +3121,9 @@ def dashboard():
         daily_challenge = candidate_challenges[0]
 
     upcoming_contests = get_live_upcoming_contests()
+    portfolio_slug = make_slug(user_name) or "profile"
+    portfolio_url = url_for("public_portfolio", username=portfolio_slug, _external=True)
+    portfolio_qr_svg = generate_qr_svg(portfolio_url)
 
     return render_template(
         "dashboard.html",
@@ -3128,6 +3132,9 @@ def dashboard():
         user_headline=user_headline,
         user_college=user_college,
         user_location=user_location,
+        portfolio_slug=portfolio_slug,
+        portfolio_url=portfolio_url,
+        portfolio_qr_svg=portfolio_qr_svg,
         stats=stats,
         platforms=platforms,
         projects=user_projects,

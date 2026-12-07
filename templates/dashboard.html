@@ -395,7 +395,7 @@
                 </div>
 
                 <div class="holo-qr-stage">
-                  <div class="holo-qr-frame" id="holoQrContainer" aria-label="QR code to public portfolio"></div>
+                  <div class="holo-qr-frame" id="holoQrContainer" aria-label="QR code to public portfolio">{{ portfolio_qr_svg | safe }}</div>
                   <div class="holo-qr-meta">
                     <div style="font-family:var(--font-display); font-weight:700; font-size:13.5px; color:var(--ink); margin-bottom:4px;">{{ user_name }}</div>
                     <div style="font-size:11px; color:var(--muted); line-height:1.4; margin-bottom:6px;">Share this QR code with recruiters or teammates to open your verified profile.</div>
@@ -1112,18 +1112,16 @@
     if (btnCopy) btnCopy.addEventListener('click', function(e) { e.preventDefault(); window.copyBadgeCard(); });
   });
 </script>
-<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 <script>
   // ─── 1. 3D Holographic Developer Card (Tilt + Flip + Portfolio QR) ───
   (function initHoloDevCard() {
     const card = document.getElementById('holoDevCard');
     const flipBtn = document.getElementById('holoFlipBtn');
-    const qrBox = document.getElementById('holoQrContainer');
     const qrSlugEl = document.getElementById('holoQrSlug');
     const openLink = document.getElementById('openHoloPortfolioLink');
     const rawName = {{ (user_name or 'profile') | tojson }};
-    const pfSlug = String(rawName).toLowerCase().replace(/[^a-z0-9]/g, '') || 'profile';
-    const portfolioUrl = `${window.location.origin}/p/${pfSlug}`;
+    const pfSlug = {{ (portfolio_slug or '') | tojson }} || String(rawName).toLowerCase().replace(/[^a-z0-9]/g, '') || 'profile';
+    const portfolioUrl = {{ (portfolio_url or '') | tojson }} || `${window.location.origin}/p/${pfSlug}`;
 
     if (qrSlugEl) qrSlugEl.textContent = `/p/${pfSlug}`;
     if (openLink) openLink.href = `/p/${pfSlug}`;
@@ -1174,21 +1172,6 @@
         card.style.setProperty('--mx', '50%');
         card.style.setProperty('--my', '50%');
       });
-    }
-
-    if (qrBox) {
-      try {
-        if (typeof qrcode === 'function') {
-          const qr = qrcode(0, 'M');
-          qr.addData(portfolioUrl);
-          qr.make();
-          qrBox.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
-        } else {
-          throw new Error('QR library unavailable');
-        }
-      } catch (_err) {
-        qrBox.innerHTML = '<div style="text-align:center;color:#141510;font-weight:800;font-size:11px;line-height:1.3;">SKILL<br>STACK<br>PASS</div>';
-      }
     }
   })();
 
