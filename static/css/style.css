@@ -91,7 +91,7 @@ body {
     object-fit: contain;
     flex-shrink: 0;
     display: block;
-    filter: drop-shadow(0 2px 8px rgba(139, 92, 246, 0.28));
+    filter: drop-shadow(0 2px 8px var(--primary-glow));
 }
 
 .brand-logo-sm {
