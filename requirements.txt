@@ -4,3 +4,4 @@ mysql-connector-python==8.2.0
 python-dotenv==1.0.0
 Werkzeug==3.0.1
 psycopg2-binary==2.9.9
+redis==5.0.8

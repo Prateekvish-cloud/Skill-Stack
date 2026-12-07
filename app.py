@@ -20,10 +20,21 @@ import mysql.connector
 from mysql.connector import Error
 from dotenv import load_dotenv
 from qr_svg import generate_qr_svg
+from scale_infra import (
+    cache_delete,
+    cache_get,
+    cache_set,
+    check_rate_limit,
+    get_client_ip,
+    get_redis_leaderboard_top_and_rank,
+    submit_bg_task,
+    sync_redis_leaderboard_user,
+)
 
 try:
     import psycopg2
     import psycopg2.extras
+    import psycopg2.pool
     PSYCOPG2_OK = True
 except ImportError:
     PSYCOPG2_OK = False
@@ -37,6 +48,26 @@ GITHUB_PROJECTS_SYNC_TTL = 600
 app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 app.secret_key = os.getenv("SECRET_KEY", "dev-secret-change-me")
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = int(os.getenv("STATIC_MAX_AGE", "86400"))
+
+
+def make_slug(val):
+    """Convert string into alphanumeric lowercase slug."""
+    if not val:
+        return ""
+    return re.sub(r"[^a-zA-Z0-9]", "", str(val)).lower()
+
+
+def github_api_headers():
+    """Return GitHub API headers with optional Bearer GITHUB_TOKEN (5,000 req/hr)."""
+    headers = {
+        "User-Agent": "SkillStack-App/1.0 (Python)",
+        "Accept": "application/vnd.github.v3+json",
+    }
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 @app.route("/ping")
 @app.route("/health")
@@ -45,26 +76,51 @@ def ping_health():
     return jsonify({"status": "ok", "app": "SkillStack", "timestamp": datetime.now().isoformat()}), 200
 
 DB_MODE = "sqlite"
+_PG_POOL = None
+_PG_POOL_LOCK = threading.Lock()
+_POOLED_CONN_IDS = set()
+_WAL_INITIALIZED_PATHS = set()
+_WAL_LOCK = threading.Lock()
+_BACKUP_FILE_LOCK = threading.Lock()
+
+
+def _get_pg_pool():
+    """Lazily initialize threaded PostgreSQL connection pool."""
+    global _PG_POOL
+    if _PG_POOL is not None:
+        return _PG_POOL
+    db_url = os.getenv("DATABASE_URL", "").strip()
+    if not db_url or not PSYCOPG2_OK:
+        return None
+    with _PG_POOL_LOCK:
+        if _PG_POOL is None:
+            url = db_url.replace("postgres://", "postgresql://", 1)
+            max_conn = max(4, int(os.getenv("DB_POOL_MAX", "20")))
+            min_conn = min(2, max_conn)
+            _PG_POOL = psycopg2.pool.ThreadedConnectionPool(min_conn, max_conn, dsn=url, connect_timeout=5)
+    return _PG_POOL
+
 
 def get_db_connection():
-    """Open a fresh DB connection.
-    Priority: DATABASE_URL (PostgreSQL) > MYSQL_HOST > SQLite fallback.
-    """
+    """Acquire a DB connection (pooled PostgreSQL > MySQL > WAL SQLite fallback)."""
     global DB_MODE
 
-    # 1. Try PostgreSQL via DATABASE_URL (Render, Supabase, Neon, Railway)
-    db_url = os.getenv("DATABASE_URL", "")
+    # 1. Try PostgreSQL via DATABASE_URL (Render, Supabase, Neon, RDS, PgBouncer)
+    db_url = os.getenv("DATABASE_URL", "").strip()
     if db_url and PSYCOPG2_OK:
         try:
-            url = db_url.replace("postgres://", "postgresql://", 1)
-            conn = psycopg2.connect(url, connect_timeout=5)
-            DB_MODE = "postgres"
-            return conn, False
+            pool = _get_pg_pool()
+            if pool is not None:
+                conn = pool.getconn()
+                with _PG_POOL_LOCK:
+                    _POOLED_CONN_IDS.add(id(conn))
+                DB_MODE = "postgres"
+                return conn, False
         except Exception as pg_err:
-            print(f"PostgreSQL note: {pg_err}")
+            print(f"PostgreSQL pool note: {pg_err}")
 
     # 2. Try MySQL via explicit env vars
-    mysql_host = os.getenv("MYSQL_HOST", "")
+    mysql_host = os.getenv("MYSQL_HOST", "").strip()
     if mysql_host and mysql_host not in ("localhost", "127.0.0.1", ""):
         try:
             conn = mysql.connector.connect(
@@ -79,12 +135,48 @@ def get_db_connection():
         except Exception as my_err:
             print(f"MySQL note: {my_err}")
 
-    # 3. SQLite fallback (not persistent on Render free tier)
+    # 3. SQLite WAL fallback (local dev / single-node disk)
     DB_MODE = "sqlite"
     db_path = os.path.join(os.path.dirname(__file__), "skill_stack.db")
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    with _WAL_LOCK:
+        if db_path not in _WAL_INITIALIZED_PATHS:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+                conn.execute("PRAGMA temp_store=MEMORY;")
+                conn.execute("PRAGMA busy_timeout=10000;")
+                _WAL_INITIALIZED_PATHS.add(db_path)
+            except Exception:
+                pass
     return conn, True
+
+
+def release_db_connection(conn, broken=False):
+    """Return a connection to the PostgreSQL pool or close non-pooled connections."""
+    if not conn:
+        return
+    is_pooled = False
+    with _PG_POOL_LOCK:
+        if id(conn) in _POOLED_CONN_IDS:
+            is_pooled = True
+            _POOLED_CONN_IDS.discard(id(conn))
+    if is_pooled and _PG_POOL is not None:
+        try:
+            if not broken:
+                try:
+                    conn.rollback()
+                except Exception:
+                    broken = True
+            _PG_POOL.putconn(conn, close=broken)
+            return
+        except Exception:
+            pass
+    try:
+        conn.close()
+    except Exception:
+        pass
 
 
 BACKUP_FILE = os.path.join(os.path.dirname(__file__), "user_credentials_backup.json")
@@ -95,33 +187,36 @@ BOGUS_TEST_HASHES = {
 
 def load_persistent_backup():
     """Load JSON backup from disk or return default clean data structure."""
-    if os.path.exists(BACKUP_FILE):
-        try:
-            with open(BACKUP_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if data and isinstance(data, dict) and "users" in data:
-                    return data
-        except Exception as e:
-            print("Notice reading persistent backup:", e)
+    with _BACKUP_FILE_LOCK:
+        if os.path.exists(BACKUP_FILE):
+            try:
+                with open(BACKUP_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if data and isinstance(data, dict) and "users" in data:
+                        return data
+            except Exception as e:
+                print("Notice reading persistent backup:", e)
     return {
         "users": {}
     }
 
 
 def save_persistent_backup(backup_data):
-    """Atomically save backup data to disk."""
-    try:
-        with open(BACKUP_FILE, "w", encoding="utf-8") as f:
-            json.dump(backup_data, f, indent=2)
-    except Exception as e:
-        print("Notice writing persistent backup:", e)
+    """Atomically save backup data to disk (SQLite fallback mode only)."""
+    with _BACKUP_FILE_LOCK:
+        try:
+            tmp_path = f"{BACKUP_FILE}.tmp.{threading.get_ident()}"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(backup_data, f, indent=2)
+            os.replace(tmp_path, BACKUP_FILE)
+        except Exception as e:
+            print("Notice writing persistent backup:", e)
 
 
 def dump_full_database_to_backup():
-    """
-    Export all users, their profiles, handles, projects, announcements, and assignments
-    from DB into the persistent JSON backup so nothing is lost across restarts.
-    """
+    """Export SQLite snapshot to JSON backup; no-op when running on persistent PostgreSQL/MySQL."""
+    if DB_MODE != "sqlite":
+        return
     try:
         db_users = db_query("SELECT * FROM users", fetchall=True) or []
         if not db_users:
@@ -195,8 +290,8 @@ def dump_full_database_to_backup():
 
 
 def backup_user_state(email, name=None, password_hash=None, college=None, location=None, bio=None, handle_dict=None, platform_stats=None):
-    """Update or add user state in persistent JSON backup."""
-    if not email:
+    """Update or add user state in persistent JSON backup (SQLite fallback mode only)."""
+    if DB_MODE != "sqlite" or not email:
         return
     email_clean = email.strip().lower()
     backup_data = load_persistent_backup()
@@ -257,6 +352,9 @@ def init_db_tables():
                     backup_codes_hash TEXT,
                     google_sub TEXT,
                     projects_cleared INTEGER DEFAULT 0,
+                    slug VARCHAR(150),
+                    total_solved INTEGER DEFAULT 0,
+                    unified_score INTEGER DEFAULT 0,
                     created_at TIMESTAMP
                 );
             """)
@@ -399,6 +497,9 @@ def init_db_tables():
                     backup_codes_hash TEXT,
                     google_sub TEXT,
                     projects_cleared INTEGER DEFAULT 0,
+                    slug VARCHAR(150),
+                    total_solved INTEGER DEFAULT 0,
+                    unified_score INTEGER DEFAULT 0,
                     created_at TIMESTAMP
                 );
                 """,
@@ -543,6 +644,9 @@ def init_db_tables():
                     backup_codes_hash TEXT,
                     google_sub VARCHAR(255),
                     projects_cleared TINYINT(1) DEFAULT 0,
+                    slug VARCHAR(150),
+                    total_solved INT DEFAULT 0,
+                    unified_score INT DEFAULT 0,
                     created_at DATETIME
                 );
             """)
@@ -683,7 +787,10 @@ def init_db_tables():
             ("two_factor_secret", "TEXT"),
             ("backup_codes_hash", "TEXT"),
             ("google_sub", "TEXT"),
-            ("projects_cleared", "INTEGER DEFAULT 0")
+            ("projects_cleared", "INTEGER DEFAULT 0"),
+            ("slug", "VARCHAR(150)"),
+            ("total_solved", "INTEGER DEFAULT 0"),
+            ("unified_score", "INTEGER DEFAULT 0")
         ]
         for col, col_type in user_cols:
             try:
@@ -733,12 +840,58 @@ def init_db_tables():
         except Exception:
             pass
 
+        # Ensure high-scale indexes exist across all hot lookup columns
+        index_ddls = [
+            "CREATE INDEX IF NOT EXISTS idx_users_slug ON users (slug)",
+            "CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)",
+            "CREATE INDEX IF NOT EXISTS idx_users_google_sub ON users (google_sub)",
+            "CREATE INDEX IF NOT EXISTS idx_users_score ON users (unified_score DESC, id ASC)",
+            "CREATE INDEX IF NOT EXISTS idx_cp_user ON coding_profiles (user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_cp_username ON coding_profiles (username)",
+            "CREATE INDEX IF NOT EXISTS idx_proj_user ON projects (user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_badges_user ON badges (user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_badges_user_name ON badges (user_id, badge_name)",
+            "CREATE INDEX IF NOT EXISTS idx_solved_user ON user_solved_problems (user_id)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_solved_user_prob ON user_solved_problems (user_id, problem_id)",
+            "CREATE INDEX IF NOT EXISTS idx_2fa_token ON email_login_verifications (token_hash)",
+            "CREATE INDEX IF NOT EXISTS idx_2fa_user_used ON email_login_verifications (user_id, used, expires_at)",
+            "CREATE INDEX IF NOT EXISTS idx_logs_user_time ON sync_logs (user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_nudges_user ON nudges (user_id)",
+        ]
+        for ddl in index_ddls:
+            try:
+                cursor.execute(ddl)
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+
+        # Backfill missing slugs only for unpopulated rows (safe bounded batches)
+        try:
+            ph = "?" if is_sqlite else "%s"
+            cursor.execute("SELECT id, name, email FROM users WHERE slug IS NULL OR slug = '' LIMIT 500")
+            rows_to_slug = cursor.fetchall() or []
+            for r in rows_to_slug:
+                uid_r = r[0] if isinstance(r, tuple) else r["id"]
+                name_r = r[1] if isinstance(r, tuple) else r["name"]
+                email_r = r[2] if isinstance(r, tuple) else r["email"]
+                base_slug = make_slug(name_r) or make_slug((email_r or "").split("@")[0]) or f"user{uid_r}"
+                cursor.execute(f"UPDATE users SET slug = {ph} WHERE id = {ph}", (base_slug[:140], uid_r))
+            if rows_to_slug:
+                conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+
     except Exception as e:
         print(f"Notice: DB initialization step: {e}")
 
     finally:
-        if conn:
-            conn.close()
+        release_db_connection(conn)
 
 # Run DB table init
 init_db_tables()
@@ -757,8 +910,9 @@ DEFAULT_PLATFORMS = [
 
 
 def db_query(sql, params=(), fetchone=False, fetchall=False, commit=False):
-    """Unified DB executor supporting PostgreSQL, MySQL, and SQLite."""
+    """Unified DB executor supporting pooled PostgreSQL, MySQL, and WAL SQLite."""
     conn = None
+    broken_conn = False
     try:
         conn, is_sqlite = get_db_connection()
         is_pg = (DB_MODE == "postgres")
@@ -768,11 +922,10 @@ def db_query(sql, params=(), fetchone=False, fetchall=False, commit=False):
             cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         else:
             cursor = conn.cursor(dictionary=True)
-        
+
         sql_conv = sql
         if is_sqlite:
             sql_conv = sql.replace("%s", "?")
-            # SQLite UPSERT translation if applicable
             if "ON DUPLICATE KEY UPDATE" in sql_conv:
                 sql_conv = sql_conv.replace(
                     "ON DUPLICATE KEY UPDATE\n                username = VALUES(username),\n                problems_solved = VALUES(problems_solved),\n                rating = VALUES(rating),\n                solved_label = VALUES(solved_label),\n                connected = TRUE,\n                last_synced = VALUES(last_synced)",
@@ -788,7 +941,6 @@ def db_query(sql, params=(), fetchone=False, fetchall=False, commit=False):
                     "ON CONFLICT(user_id, problem_id) DO UPDATE SET title=excluded.title, num=excluded.num, topic=excluded.topic, diff=excluded.diff"
                 )
         elif is_pg:
-            # PostgreSQL: convert MySQL-specific ON DUPLICATE KEY UPDATE to ON CONFLICT DO UPDATE
             if "ON DUPLICATE KEY UPDATE" in sql_conv:
                 sql_conv = sql_conv.replace(
                     "ON DUPLICATE KEY UPDATE\n                username = VALUES(username),\n                problems_solved = VALUES(problems_solved),\n                rating = VALUES(rating),\n                solved_label = VALUES(solved_label),\n                connected = TRUE,\n                last_synced = VALUES(last_synced)",
@@ -803,9 +955,9 @@ def db_query(sql, params=(), fetchone=False, fetchall=False, commit=False):
                     "ON DUPLICATE KEY UPDATE title=VALUES(title), num=VALUES(num), topic=VALUES(topic), diff=VALUES(diff)",
                     "ON CONFLICT(user_id, problem_id) DO UPDATE SET title=EXCLUDED.title, num=EXCLUDED.num, topic=EXCLUDED.topic, diff=EXCLUDED.diff"
                 )
-        
+
         cursor.execute(sql_conv, params)
-        
+
         if commit:
             conn.commit()
             if is_pg:
@@ -828,14 +980,20 @@ def db_query(sql, params=(), fetchone=False, fetchall=False, commit=False):
             if is_sqlite or is_pg:
                 return [dict(r) for r in rows]
             return rows
-            
+
         return True
     except Exception as e:
+        if PSYCOPG2_OK and isinstance(e, (psycopg2.OperationalError, psycopg2.InterfaceError)):
+            broken_conn = True
+        try:
+            if conn:
+                conn.rollback()
+        except Exception:
+            broken_conn = True
         print(f"DB Query error ({sql[:40]}...): {e}")
         return None if (fetchone or fetchall) else False
     finally:
-        if conn:
-            conn.close()
+        release_db_connection(conn, broken=broken_conn)
 
 
 def get_user_coding_profiles(user_id):
@@ -911,6 +1069,33 @@ def get_user_sync_logs(user_id):
 
 
 
+def refresh_user_aggregate_score(user_id):
+    """Recompute and persist pre-aggregated total_solved & unified_score for O(log N) leaderboards."""
+    if not user_id:
+        return 0, 0
+    solved_row = db_query(
+        "SELECT COALESCE(SUM(problems_solved), 0) AS s FROM coding_profiles WHERE user_id = %s AND connected = TRUE",
+        (user_id,),
+        fetchone=True
+    ) or {}
+    proj_row = db_query(
+        "SELECT COUNT(*) AS c FROM projects WHERE user_id = %s",
+        (user_id,),
+        fetchone=True
+    ) or {}
+    total_solved = int(solved_row.get("s") or 0)
+    proj_cnt = int(proj_row.get("c") or 0)
+    score = total_solved * 2 + proj_cnt * 150
+    db_query(
+        "UPDATE users SET total_solved = %s, unified_score = %s WHERE id = %s",
+        (total_solved, score, user_id),
+        commit=True
+    )
+    sync_redis_leaderboard_user(user_id, score)
+    cache_delete("leaderboard:top50")
+    return total_solved, score
+
+
 def save_user_coding_profile(user_id, platform, username, rating, solved_count, solved_label):
     """UPSERT a user's coding profile into MySQL, Postgres, or SQLite while preserving existing solved stats."""
     plat_clean = (platform or "").lower()
@@ -932,15 +1117,17 @@ def save_user_coding_profile(user_id, platform, username, rating, solved_count, 
         ON DUPLICATE KEY UPDATE username = VALUES(username), problems_solved = VALUES(problems_solved), rating = VALUES(rating), solved_label = VALUES(solved_label), connected = TRUE, last_synced = VALUES(last_synced)
     """
     db_query(query, (user_id, plat_clean, username, solved_count or 0, rating or "Connected", solved_label or "Connected", datetime.utcnow()), commit=True)
+    refresh_user_aggregate_score(user_id)
 
-    # Sync to backup state as well
-    u_row = db_query("SELECT email FROM users WHERE id = %s", (user_id,), fetchone=True)
-    if u_row and u_row.get("email"):
-        backup_user_state(
-            u_row["email"],
-            handle_dict={plat_clean: username},
-            platform_stats={plat_clean: {"solved": solved_count or 0, "rating": rating or "Connected", "label": solved_label or "Connected"}}
-        )
+    # Sync to backup state as well (SQLite only)
+    if DB_MODE == "sqlite":
+        u_row = db_query("SELECT email FROM users WHERE id = %s", (user_id,), fetchone=True)
+        if u_row and u_row.get("email"):
+            backup_user_state(
+                u_row["email"],
+                handle_dict={plat_clean: username},
+                platform_stats={plat_clean: {"solved": solved_count or 0, "rating": rating or "Connected", "label": solved_label or "Connected"}}
+            )
 
 
 def restore_persistent_state_to_db():
@@ -1074,8 +1261,9 @@ def restore_persistent_state_to_db():
 
 
 
-# Restore backed-up user accounts & handles to DB
-restore_persistent_state_to_db()
+# Restore backed-up user accounts only on SQLite fallback or an empty cloud DB
+if DB_MODE == "sqlite" or db_query("SELECT id FROM users LIMIT 1", fetchone=True) is None:
+    restore_persistent_state_to_db()
 
 
 def save_sync_log(user_id, platform, status, message):
@@ -1151,11 +1339,14 @@ def save_user_project(user_id, title, description, tags, repo_url, demo_url, sta
         INSERT INTO projects (user_id, title, description, stars, forks, tags, repo_url, demo_url, created_at)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
-    return db_query(
+    res = db_query(
         query,
         (user_id, title[:200], description, int(stars or 0), int(forks or 0), tags_str[:255], (repo_url or "")[:255], (demo_url or "")[:255], datetime.utcnow()),
         commit=True
     )
+    if res:
+        refresh_user_aggregate_score(user_id)
+    return res
 
 
 def resolve_user_github_username(user_id, explicit_username=""):
@@ -1194,10 +1385,7 @@ def fetch_github_public_repos(username, timeout=8):
     url = f"https://api.github.com/users/{urllib.parse.quote(clean_user)}/repos?sort=stars&per_page=30&type=public"
     req = urllib.request.Request(
         url,
-        headers={
-            "User-Agent": "SkillStack-App/1.0 (Python)",
-            "Accept": "application/vnd.github.v3+json"
-        }
+        headers=github_api_headers()
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -1322,6 +1510,8 @@ def sync_github_projects_for_user(user_id, force=False, limit=6):
 def delete_user_project(user_id, project_id):
     """Delete a project from DB."""
     res = db_query("DELETE FROM projects WHERE id = %s AND user_id = %s", (project_id, user_id), commit=True)
+    if res:
+        refresh_user_aggregate_score(user_id)
     return bool(res)
 
 
@@ -1491,34 +1681,52 @@ def get_user_badges(user_id):
     return combined
 
 
+def _sync_external_badges_bg(user_id, hr_handle, lc_handle):
+    """Fetch external platform badges in background pool and persist newly unlocked badges."""
+    try:
+        discovered = []
+        if hr_handle and hr_handle not in ["Add handle", ""]:
+            for hb in fetch_hackerrank_badges(hr_handle):
+                b_name = hb.get("name")
+                if b_name:
+                    discovered.append(b_name)
+                    if b_name not in BADGE_REGISTRY:
+                        BADGE_REGISTRY[b_name] = {"desc": hb.get("desc", "Official HackerRank Badge"), "icon": hb.get("icon", "⭐")}
+        if lc_handle and lc_handle not in ["Add handle", ""]:
+            for lb in fetch_leetcode_badges(lc_handle):
+                b_name = lb.get("name")
+                if b_name:
+                    discovered.append(b_name)
+                    if b_name not in BADGE_REGISTRY:
+                        BADGE_REGISTRY[b_name] = {"desc": lb.get("desc", "Official LeetCode Badge"), "icon": lb.get("icon", "🏆")}
+        if discovered:
+            existing_rows = db_query("SELECT badge_name FROM badges WHERE user_id = %s", (user_id,), fetchall=True) or []
+            existing_names = {r.get("badge_name") for r in existing_rows}
+            now_dt = datetime.utcnow()
+            for b_name in dict.fromkeys(discovered):
+                if b_name not in existing_names:
+                    db_query("INSERT INTO badges (user_id, badge_name, earned_at) VALUES (%s, %s, %s)", (user_id, b_name, now_dt), commit=True)
+                    existing_names.add(b_name)
+    except Exception as err:
+        print(f"Notice syncing external badges for user {user_id}: {err}")
+
+
 def check_and_award_badges(user_id):
-    """Auto-evaluate and insert badges into DB strictly based on REAL verified accomplishments."""
+    """Evaluate local milestone badges synchronously and schedule throttled external badge sync."""
     projects = get_user_projects(user_id)
     profiles = get_user_coding_profiles(user_id)
     connected = [p for p in profiles if p.get("connected")]
     total_solved = sum([p.get("problems_solved", 0) for p in connected])
-    
-    # Real active streak
     streak_days = 1 if (connected and total_solved > 0) else 0
 
-    # Purge any legacy fake/demo badges awarded by old buggy thresholds
-    db_query("DELETE FROM badges WHERE user_id = %s AND badge_name IN ('50 Days Badge 2024 🏆', 'Open Source Builder 🐙')", (user_id,), commit=True)
-
     badges_to_award = []
-
-    # 1. First Step: Solved at least 1 verified problem
     if total_solved >= 1:
         badges_to_award.append("First Step 🎯")
-
-    # 2. Century Club: Solved 100+ verified problems across platforms
     if total_solved >= 100:
         badges_to_award.append("Century Club (100+ Solved) 💯")
-
-    # 3. Polyglot Coder: Connected 3+ coding platforms
     if len(connected) >= 3:
         badges_to_award.append("Polyglot Coder 🌐")
 
-    # 4. Platform-specific verified milestones
     gfg_profile = next((p for p in connected if p.get("key") in ["geeksforgeeks", "gfg"]), None)
     if gfg_profile and gfg_profile.get("problems_solved", 0) >= 50:
         badges_to_award.append("GFG Specialist 🟢")
@@ -1527,47 +1735,30 @@ def check_and_award_badges(user_id):
     if codechef_profile and codechef_profile.get("problems_solved", 0) >= 25:
         badges_to_award.append("CodeChef Active Solver 👨‍🍳")
 
-    # 5. Master Problem Solver: ONLY when real total solved >= 500
     if total_solved >= 500:
         badges_to_award.append("Master Problem Solver ⚡")
-
-    # 6. Open Source Builder: ONLY when user genuinely has 3+ real projects
     if len(projects) >= 3:
         badges_to_award.append("Open Source Builder 🐙")
-
-    # 7. Real Streak Milestones: ONLY if actual streak reaches 50 days
     if streak_days >= 50:
         badges_to_award.append("50-Day Streak 🏆")
 
-    # 8. Live platform badges (e.g. HackerRank official badges)
+    existing_rows = db_query("SELECT badge_name FROM badges WHERE user_id = %s", (user_id,), fetchall=True) or []
+    existing_names = {r.get("badge_name") for r in existing_rows}
+    now_dt = datetime.utcnow()
+    for badge_name in badges_to_award:
+        if badge_name not in existing_names:
+            db_query("INSERT INTO badges (user_id, badge_name, earned_at) VALUES (%s, %s, %s)", (user_id, badge_name, now_dt), commit=True)
+            existing_names.add(badge_name)
+
     hr_profile = next((p for p in connected if p.get("key") in ["hackerrank", "hr"]), None)
     hr_handle = (hr_profile.get("raw_handle") or hr_profile.get("handle") or "").lstrip("@") if hr_profile else ""
-    if hr_handle and hr_handle not in ["Add handle", ""]:
-        hr_badges = fetch_hackerrank_badges(hr_handle)
-        for hb in hr_badges:
-            b_name = hb.get("name")
-            if b_name:
-                badges_to_award.append(b_name)
-                if b_name not in BADGE_REGISTRY:
-                    BADGE_REGISTRY[b_name] = {"desc": hb.get("desc", "Official HackerRank Badge"), "icon": hb.get("icon", "⭐")}
-
-    # 9. Live LeetCode official badges
     lc_profile = next((p for p in connected if p.get("key") == "leetcode"), None)
     lc_handle = (lc_profile.get("raw_handle") or lc_profile.get("handle") or "").lstrip("@") if lc_profile else ""
-    if lc_handle and lc_handle not in ["Add handle", ""]:
-        lc_badges = fetch_leetcode_badges(lc_handle)
-        for lb in lc_badges:
-            b_name = lb.get("name")
-            if b_name:
-                badges_to_award.append(b_name)
-                if b_name not in BADGE_REGISTRY:
-                    BADGE_REGISTRY[b_name] = {"desc": lb.get("desc", "Official LeetCode Badge"), "icon": lb.get("icon", "🏆")}
-
-    # Insert genuine badges into DB
-    for badge_name in badges_to_award:
-        existing = db_query("SELECT id FROM badges WHERE user_id = %s AND badge_name = %s", (user_id, badge_name), fetchone=True)
-        if not existing:
-            db_query("INSERT INTO badges (user_id, badge_name, earned_at) VALUES (%s, %s, %s)", (user_id, badge_name, datetime.utcnow()), commit=True)
+    if (hr_handle and hr_handle != "Add handle") or (lc_handle and lc_handle != "Add handle"):
+        ext_key = f"ext_badges:{user_id}"
+        if not cache_get(ext_key):
+            cache_set(ext_key, True, ttl_seconds=900)
+            submit_bg_task(_sync_external_badges_bg, user_id, hr_handle, lc_handle)
 
 
 def get_all_announcements():
@@ -1686,6 +1877,12 @@ def index():
 @app.route("/signup", methods=["GET", "POST"])
 def signup():
     if request.method == "POST":
+        client_ip = get_client_ip(request)
+        signup_limit = max(10, int(os.getenv("SIGNUP_RATE_LIMIT", "120")))
+        if not check_rate_limit(f"signup:{client_ip}", max_calls=signup_limit, window_seconds=60):
+            flash("Too many registration attempts from your network. Please wait a minute and try again.", "error")
+            return render_template("signup.html"), 429
+
         name = request.form.get("name", "").strip()
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
@@ -1703,20 +1900,24 @@ def signup():
             flash("Password must be at least 6 characters.", "error")
             return render_template("signup.html")
 
-        existing = db_query("SELECT id FROM users WHERE email = %s", (email,), fetchone=True)
+        existing = db_query("SELECT id FROM users WHERE LOWER(email) = %s LIMIT 1", (email,), fetchone=True)
         if existing:
             flash("An account with this email already exists.", "error")
             return render_template("signup.html")
 
         college = request.form.get("college", "").strip() or "IMS Engineering College"
         location = request.form.get("location", "").strip() or "Delhi NCR, India"
+        user_slug = (make_slug(name) or make_slug(email.split("@")[0]) or "student")[:140]
 
         password_hash = generate_password_hash(password.strip())
-        db_query(
-            "INSERT INTO users (name, email, password_hash, college, location, two_factor_enabled, two_factor_method, created_at) VALUES (%s, %s, %s, %s, %s, 1, 'email', %s)",
-            (name, email, password_hash, college, location, datetime.utcnow()),
+        inserted = db_query(
+            "INSERT INTO users (name, email, password_hash, college, location, two_factor_enabled, two_factor_method, slug, total_solved, unified_score, created_at) VALUES (%s, %s, %s, %s, %s, 1, 'email', %s, 0, 0, %s)",
+            (name, email, password_hash, college, location, user_slug, datetime.utcnow()),
             commit=True
         )
+        if not inserted:
+            flash("An account with this email already exists or could not be saved. Please try logging in.", "error")
+            return render_template("signup.html")
 
         backup_user_state(email, name=name, password_hash=password_hash, college=college, location=location)
         dump_full_database_to_backup()
@@ -1727,75 +1928,67 @@ def signup():
     return render_template("signup.html")
 
 
-
 def find_user_by_identifier(identifier):
-    """
-    Bulletproof universal account lookup.
-    Safely searches across memory, SQLite, MySQL, and PostgreSQL without vendor-specific SQL functions.
-    Matches email, email prefix, full name, or ANY connected coding platform handle.
-    """
+    """Indexed user lookup across email, slug, name, and connected platform handles without full-table scans."""
     clean_id = (identifier or "").strip().lower()
     if not clean_id:
         return []
 
-    # 1. Fetch all users from DB safely
-    db_users = db_query("SELECT * FROM users", fetchall=True) or []
-
-    # Exact match on email, email username prefix, or name
-    matched = []
-    for u in db_users:
-        u_email = (u.get("email") or "").strip().lower()
-        u_name = (u.get("name") or "").strip().lower()
-        email_prefix = u_email.split("@")[0] if "@" in u_email else u_email
-        if clean_id in (u_email, email_prefix, u_name):
-            matched.append(u)
-
+    # 1. Exact email lookup (uses idx_users_email / UNIQUE email)
+    matched = db_query("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 5", (clean_id,), fetchall=True) or []
     if matched:
         return matched
 
-    # 2. Check handles in coding_profiles
-    prof_rows = db_query("SELECT user_id, username FROM coding_profiles", fetchall=True) or []
-    matched_uids = set()
-    for p in prof_rows:
-        p_handle = (p.get("username") or "").strip().lower().lstrip("@")
-        if clean_id.lstrip("@") == p_handle:
-            matched_uids.add(p["user_id"])
-
-    if matched_uids:
-        for u in db_users:
-            if u["id"] in matched_uids and u not in matched:
-                matched.append(u)
+    # 2. Exact slug or exact name lookup (uses idx_users_slug)
+    slug_q = make_slug(clean_id)
+    if slug_q:
+        matched = db_query("SELECT * FROM users WHERE slug = %s LIMIT 5", (slug_q,), fetchall=True) or []
         if matched:
             return matched
 
-    # 3. Check persistent backup JSON
-    try:
-        backup = load_persistent_backup()
-        for b_email, b_data in (backup.get("users") or {}).items():
-            b_email_clean = b_email.strip().lower()
-            b_prefix = b_email_clean.split("@")[0] if "@" in b_email_clean else b_email_clean
-            b_name = (b_data.get("name") or "").strip().lower()
-            b_handles = [str(h).strip().lower().lstrip("@") for h in (b_data.get("handles") or {}).values()]
+    matched = db_query("SELECT * FROM users WHERE LOWER(name) = %s LIMIT 5", (clean_id,), fetchall=True) or []
+    if matched:
+        return matched
 
-            if (clean_id in (b_email_clean, b_prefix, b_name)) or (clean_id.lstrip("@") in b_handles):
-                for u in db_users:
-                    if (u.get("email") or "").strip().lower() == b_email_clean:
-                        return [u]
-                restore_persistent_state_to_db()
-                refreshed = db_query("SELECT * FROM users WHERE LOWER(TRIM(email)) = %s", (b_email_clean,), fetchall=True) or []
-                if refreshed:
-                    return refreshed
-    except Exception as e:
-        print("Notice checking backup in user lookup:", e)
+    # 3. Email local-part prefix lookup (indexed sargable LIKE when no '@' provided)
+    if "@" not in clean_id and len(clean_id) >= 3:
+        matched = db_query("SELECT * FROM users WHERE LOWER(email) LIKE %s LIMIT 5", (f"{clean_id}@%",), fetchall=True) or []
+        if matched:
+            return matched
 
-    # 4. Partial / fuzzy match fallback
-    for u in db_users:
-        u_email = (u.get("email") or "").strip().lower()
-        u_name = (u.get("name") or "").strip().lower()
-        if clean_id in u_email or clean_id in u_name or u_name.startswith(clean_id):
-            matched.append(u)
+    # 4. Connected platform handle lookup (uses idx_cp_username)
+    clean_handle_q = clean_id.lstrip("@")
+    prof_rows = db_query(
+        "SELECT DISTINCT user_id FROM coding_profiles WHERE LOWER(username) = %s OR LOWER(username) = %s LIMIT 5",
+        (clean_handle_q, f"@{clean_handle_q}"),
+        fetchall=True
+    ) or []
+    if prof_rows:
+        uids = [int(p["user_id"]) for p in prof_rows if p.get("user_id") is not None]
+        if uids:
+            placeholders = ", ".join(["%s"] * len(uids))
+            matched = db_query(f"SELECT * FROM users WHERE id IN ({placeholders})", tuple(uids), fetchall=True) or []
+            if matched:
+                return matched
 
-    return matched
+    # 5. Persistent backup JSON fallback (SQLite ephemeral mode only)
+    if DB_MODE == "sqlite":
+        try:
+            backup = load_persistent_backup()
+            for b_email, b_data in (backup.get("users") or {}).items():
+                b_email_clean = b_email.strip().lower()
+                b_prefix = b_email_clean.split("@")[0] if "@" in b_email_clean else b_email_clean
+                b_name = (b_data.get("name") or "").strip().lower()
+                b_handles = [str(h).strip().lower().lstrip("@") for h in (b_data.get("handles") or {}).values()]
+                if (clean_id in (b_email_clean, b_prefix, b_name)) or (clean_handle_q in b_handles):
+                    restore_persistent_state_to_db()
+                    refreshed = db_query("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 5", (b_email_clean,), fetchall=True) or []
+                    if refreshed:
+                        return refreshed
+        except Exception as e:
+            print("Notice checking backup in user lookup:", e)
+
+    return []
 
 
 def verify_user_password(stored_hash, input_password):
@@ -1950,19 +2143,20 @@ def google_callback():
             return redirect(url_for("user_profile") + "#security-2fa")
 
     # Find or create account matching verified Google email
-    users = db_query("SELECT * FROM users WHERE LOWER(TRIM(email)) = %s", (g_email,), fetchall=True) or []
-    if not users:
+    users = db_query("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 1", (g_email,), fetchall=True) or []
+    if not users and DB_MODE == "sqlite":
         restore_persistent_state_to_db()
-        users = db_query("SELECT * FROM users WHERE LOWER(TRIM(email)) = %s", (g_email,), fetchall=True) or []
+        users = db_query("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 1", (g_email,), fetchall=True) or []
 
     if not users:
+        g_slug = (make_slug(g_name) or make_slug(g_email.split("@")[0]) or "student")[:140]
         db_query(
-            "INSERT INTO users (name, email, password_hash, college, location, two_factor_enabled, two_factor_method, google_sub, created_at) VALUES (%s, %s, '', 'IMS Engineering College', 'Delhi NCR, India', 1, 'email', %s, %s)",
-            (g_name, g_email, g_sub, datetime.utcnow()),
+            "INSERT INTO users (name, email, password_hash, college, location, two_factor_enabled, two_factor_method, google_sub, slug, total_solved, unified_score, created_at) VALUES (%s, %s, '', 'IMS Engineering College', 'Delhi NCR, India', 1, 'email', %s, %s, 0, 0, %s)",
+            (g_name, g_email, g_sub, g_slug, datetime.utcnow()),
             commit=True
         )
         backup_user_state(g_email, name=g_name)
-        users = db_query("SELECT * FROM users WHERE LOWER(TRIM(email)) = %s", (g_email,), fetchall=True) or []
+        users = db_query("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 1", (g_email,), fetchall=True) or []
     else:
         db_query("UPDATE users SET google_sub = %s WHERE id = %s", (g_sub, users[0]["id"]), commit=True)
 
@@ -2191,11 +2385,20 @@ def start_2fa_challenge(user, pending_reset_hash=None):
         return redirect(url_for("login"))
 
     verify_url = url_for("verify_email_link", token=raw_token, _external=True)
-    ok, err_msg = send_2fa_verification_email(user["email"], otp_code, verify_url=verify_url, user_name=user.get("name", "Developer"))
-    if not ok:
-        db_query("DELETE FROM email_login_verifications WHERE id = %s", (row["id"],), commit=True)
-        flash(f"Could not send verification email to {mask_email(user['email'])}: {err_msg}", "error")
-        return redirect(url_for("login"))
+    if os.getenv("ASYNC_EMAIL", "").strip() == "1":
+        submit_bg_task(
+            send_2fa_verification_email,
+            user["email"],
+            otp_code,
+            verify_url=verify_url,
+            user_name=user.get("name", "Developer")
+        )
+    else:
+        ok, err_msg = send_2fa_verification_email(user["email"], otp_code, verify_url=verify_url, user_name=user.get("name", "Developer"))
+        if not ok:
+            db_query("DELETE FROM email_login_verifications WHERE id = %s", (row["id"],), commit=True)
+            flash(f"Could not send verification email to {mask_email(user['email'])}: {err_msg}", "error")
+            return redirect(url_for("login"))
 
     session["pending_email_2fa_id"] = row["id"]
     session["pending_email_2fa_uid"] = user["id"]
@@ -2210,12 +2413,22 @@ def start_2fa_challenge(user, pending_reset_hash=None):
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
+        client_ip = get_client_ip(request)
+        ip_login_limit = max(20, int(os.getenv("LOGIN_RATE_LIMIT", "180")))
+        if not check_rate_limit(f"login:{client_ip}", max_calls=ip_login_limit, window_seconds=60):
+            flash("Too many login requests from your network. Please wait a minute and try again.", "error")
+            return render_template("login.html"), 429
+
         identifier = request.form.get("email", "").strip()
         password = request.form.get("password", "")
 
         if not identifier or not password:
             flash("Please enter both your email/username and password.", "error")
             return render_template("login.html")
+
+        if not check_rate_limit(f"login_id:{identifier.lower()}", max_calls=15, window_seconds=60):
+            flash("Too many failed or rapid login attempts for this account. Please wait a minute.", "error")
+            return render_template("login.html"), 429
 
         # Allow educator admin credentials to authenticate cleanly
         admin_email = os.environ.get("ADMIN_EMAIL", "admin@skillstack.com").lower()
@@ -2227,9 +2440,9 @@ def login():
             flash("Logged in successfully as Educator Admin.", "success")
             return redirect(url_for("admin_dashboard"))
 
-        # Look up existing user via dialect-safe universal lookup
+        # Look up existing user via indexed lookup
         users = find_user_by_identifier(identifier)
-        if not users:
+        if not users and DB_MODE == "sqlite":
             restore_persistent_state_to_db()
             users = find_user_by_identifier(identifier)
 
@@ -2506,7 +2719,7 @@ def forgot_password():
             return render_template("forgot_password.html")
 
         users = find_user_by_identifier(raw_email)
-        if not users:
+        if not users and DB_MODE == "sqlite":
             restore_persistent_state_to_db()
             users = find_user_by_identifier(raw_email)
 
@@ -2536,38 +2749,39 @@ def forgot_password():
     return render_template("forgot_password.html")
 
 
-def make_slug(val):
-    """Helper to convert string into alphanumeric lowercase slug."""
-    if not val:
-        return ""
-    import re
-    return re.sub(r'[^a-zA-Z0-9]', '', str(val)).lower()
-
-
 @app.route("/p/<username>")
 @app.route("/portfolio/<username>")
 def public_portfolio(username):
-    """Public shareable developer portfolio page accessible without login."""
+    """Public shareable developer portfolio page accessible without login via indexed slug lookup."""
     target_user = None
     target_user_id = None
+    select_cols = "id, name, email, headline, college, location, bio, github_url, linkedin_url, slug"
 
-    input_slug = make_slug(username)
-    all_users = db_query("SELECT id, name, email, headline, college, location, bio, github_url, linkedin_url FROM users", fetchall=True) or []
-    
-    for u in all_users:
-        u_name_slug = make_slug(u["name"])
-        u_email_slug = make_slug(u["email"].split("@")[0])
-        u_id_str = str(u["id"])
-        
-        if input_slug in [u_name_slug, u_email_slug, u_id_str] or u_name_slug.startswith(input_slug) or input_slug in u_name_slug:
-            target_user = u
-            target_user_id = u["id"]
-            break
+    raw_param = (username or "").strip()
+    if raw_param.isdigit():
+        target_user = db_query(f"SELECT {select_cols} FROM users WHERE id = %s LIMIT 1", (int(raw_param),), fetchone=True)
+
+    input_slug = make_slug(raw_param)
+    if not target_user and input_slug:
+        target_user = db_query(
+            f"SELECT {select_cols} FROM users WHERE slug = %s ORDER BY unified_score DESC, id ASC LIMIT 1",
+            (input_slug,),
+            fetchone=True
+        )
+    if not target_user and input_slug:
+        target_user = db_query(
+            f"SELECT {select_cols} FROM users WHERE LOWER(email) LIKE %s OR slug LIKE %s ORDER BY unified_score DESC, id ASC LIMIT 1",
+            (f"{input_slug}@%", f"{input_slug}%"),
+            fetchone=True
+        )
+
+    if target_user:
+        target_user_id = target_user["id"]
 
     # If user is logged in and requested /p/profile or no match found for logged-in user
     if not target_user and session.get("user_id"):
         target_user_id = session.get("user_id")
-        target_user = db_query("SELECT id, name, email, headline, college, location, bio, github_url, linkedin_url FROM users WHERE id = %s", (target_user_id,), fetchone=True)
+        target_user = db_query(f"SELECT {select_cols} FROM users WHERE id = %s LIMIT 1", (target_user_id,), fetchone=True)
 
     if not target_user:
         target_user = {"id": 1, "name": "Student Developer", "email": "student@example.com"}
@@ -2710,8 +2924,11 @@ def logout():
 
 
 def get_live_upcoming_contests():
-    """Fetch 100% real live upcoming contests from LeetCode GraphQL, Codeforces API, and CodeChef API with 15-min caching."""
+    """Fetch live upcoming contests with shared Redis/memory caching (15-min TTL)."""
     global CONTESTS_CACHE
+    shared_cached = cache_get("live:contests")
+    if shared_cached:
+        return shared_cached
     now_ts = int(datetime.utcnow().timestamp())
 
     if CONTESTS_CACHE.get("data") and (now_ts - CONTESTS_CACHE.get("timestamp", 0)) < 900:
@@ -2872,6 +3089,7 @@ def get_live_upcoming_contests():
 
     if upcoming:
         CONTESTS_CACHE = {"timestamp": now_ts, "data": upcoming}
+        cache_set("live:contests", upcoming, ttl_seconds=900)
     elif CONTESTS_CACHE.get("data"):
         return CONTESTS_CACHE["data"]
 
@@ -2880,9 +3098,13 @@ def get_live_upcoming_contests():
 
 DAILY_CHALLENGE_CACHE = {"timestamp": 0, "data": None}
 
+
 def get_live_daily_challenge():
-    """Fetch 100% real live Problem of the Day from LeetCode GraphQL or GeeksforGeeks official POTD API."""
+    """Fetch live Problem of the Day with shared Redis/memory caching (30-min TTL)."""
     global DAILY_CHALLENGE_CACHE
+    shared_cached = cache_get("live:daily_challenge")
+    if shared_cached:
+        return shared_cached
     now_ts = int(datetime.utcnow().timestamp())
 
     if DAILY_CHALLENGE_CACHE.get("data") and (now_ts - DAILY_CHALLENGE_CACHE.get("timestamp", 0)) < 1800:
@@ -2932,6 +3154,7 @@ def get_live_daily_challenge():
                     'url': f'https://leetcode.com{link}'
                 }
                 DAILY_CHALLENGE_CACHE = {"timestamp": now_ts, "data": res}
+                cache_set("live:daily_challenge", res, ttl_seconds=1800)
                 return res
     except Exception as e:
         print("Notice fetching LeetCode live daily challenge:", e)
@@ -2953,6 +3176,7 @@ def get_live_daily_challenge():
                     'url': data.get('problem_url', 'https://practice.geeksforgeeks.org/problem-of-the-day')
                 }
                 DAILY_CHALLENGE_CACHE = {"timestamp": now_ts, "data": res}
+                cache_set("live:daily_challenge", res, ttl_seconds=1800)
                 return res
     except Exception as e:
         print("Notice fetching GeeksforGeeks live POTD:", e)
@@ -2977,12 +3201,16 @@ def dashboard():
 
     platforms = get_user_coding_profiles(user_id)
 
-    # Auto-sync any connected platform that has placeholder 'Connected' stats so user never has to manual-sync
+    # Auto-sync placeholder 'Connected' stats with 10-min per-user cooldown
     needs_refresh = False
     for p in platforms:
         if p.get("connected") and p.get("raw_handle"):
             if p.get("problems_solved", 0) == 0 and (p.get("rating") == "Connected" or p.get("solved") in ["Connected", "0 Solved", "—"]):
                 plat_k = p["key"]
+                sync_cd_key = f"dash_sync:{user_id}:{plat_k}"
+                if cache_get(sync_cd_key):
+                    continue
+                cache_set(sync_cd_key, True, ttl_seconds=600)
                 handle = p["raw_handle"]
                 res = None
                 if plat_k == "leetcode":
@@ -3241,11 +3469,10 @@ def ensure_user_solved_problems_synced(user_id):
     db_rows = db_query("SELECT id, platform, title, topic FROM user_solved_problems WHERE user_id = %s", (user_id,), fetchall=True) or []
     
     if len(db_rows) < total_platform_solved:
-        try:
-            t = threading.Thread(target=sync_real_user_solved_from_apis, args=(user_id,), daemon=True)
-            t.start()
-        except Exception as e:
-            print(f"Notice launching background API sync for user {user_id}: {e}")
+        sync_key = f"solved_sync:{user_id}"
+        if not cache_get(sync_key):
+            cache_set(sync_key, True, ttl_seconds=600)
+            submit_bg_task(sync_real_user_solved_from_apis, user_id)
 
     SEED_PROBLEMS = {
         "leetcode": [
@@ -3751,31 +3978,70 @@ def admin_dashboard():
         flash("Please log in to access the Admin Educator Console.", "error")
         return redirect(url_for("admin_login"))
 
+    page = max(1, request.args.get("page", 1, type=int) or 1)
+    per_page = 100
+    offset = (page - 1) * per_page
+
     students = []
-    db_users = db_query("SELECT id, name, email, college, role FROM users ORDER BY id DESC", fetchall=True) or []
+    db_users = db_query(
+        "SELECT id, name, email, college, role, total_solved FROM users ORDER BY id DESC LIMIT %s OFFSET %s",
+        (per_page, offset),
+        fetchall=True
+    ) or []
+
+    # Single batched query for all coding profiles of the current page's students (eliminates N+1)
+    profs_by_uid = {}
+    if db_users:
+        uids = [int(u["id"]) for u in db_users]
+        placeholders = ", ".join(["%s"] * len(uids))
+        cp_rows = db_query(
+            f"SELECT * FROM coding_profiles WHERE user_id IN ({placeholders})",
+            tuple(uids),
+            fetchall=True
+        ) or []
+        for cp in cp_rows:
+            profs_by_uid.setdefault(cp["user_id"], {})[(cp.get("platform") or "").lower()] = cp
+
     for u in db_users:
         u_id = u["id"]
-        profs = get_user_coding_profiles(u_id)
-        lc_prof = next((p for p in profs if p["key"] == "leetcode" and p.get("connected")), None)
-        lc_rating = lc_prof.get("rating", "Active") if lc_prof else "Not connected"
-        total_solved = sum([p.get("problems_solved", 0) for p in profs if p.get("connected")])
-        badge = "Knight 🛡️" if total_solved >= 500 else ("Specialist 🟢" if total_solved > 0 else "Learner 🌱")
+        user_cp = profs_by_uid.get(u_id, {})
+        lc_cp = user_cp.get("leetcode") if (user_cp.get("leetcode") and user_cp["leetcode"].get("connected", True)) else None
+        lc_rating = lc_cp.get("rating", "Active") if lc_cp else "Not connected"
 
         platform_map = {}
-        for p in profs:
-            platform_map[p["key"]] = {
-                "name": p["name"],
-                "handle": p.get("handle", "Not linked"),
-                "raw_handle": p.get("raw_handle", ""),
-                "rating": p.get("rating", "Not connected"),
-                "solved": p.get("solved", "0 Solved"),
-                "solved_count": p.get("problems_solved", 0),
-                "connected": p.get("connected", False)
-            }
+        computed_solved = 0
+        for dp in DEFAULT_PLATFORMS:
+            key = dp["key"]
+            row = user_cp.get(key)
+            if row:
+                cnt = int(row.get("problems_solved") or 0)
+                if row.get("connected", True):
+                    computed_solved += cnt
+                platform_map[key] = {
+                    "name": dp["name"],
+                    "handle": f"@{row['username']}" if row.get("username") else "Add handle",
+                    "raw_handle": row.get("username", ""),
+                    "rating": row.get("rating") or dp["rating"],
+                    "solved": row.get("solved_label") or dp["solved"],
+                    "solved_count": cnt,
+                    "connected": bool(row.get("connected", True))
+                }
+            else:
+                platform_map[key] = {
+                    "name": dp["name"],
+                    "handle": "Add handle",
+                    "raw_handle": "",
+                    "rating": dp["rating"],
+                    "solved": dp["solved"],
+                    "solved_count": 0,
+                    "connected": False
+                }
 
-        easy_c = lc_prof.get("easy", 0) if lc_prof else (int(total_solved * 0.4) if total_solved > 0 else 0)
-        med_c = lc_prof.get("medium", 0) if lc_prof else (int(total_solved * 0.5) if total_solved > 0 else 0)
-        hard_c = lc_prof.get("hard", 0) if lc_prof else (int(total_solved * 0.1) if total_solved > 0 else 0)
+        total_solved = computed_solved if user_cp else int(u.get("total_solved") or 0)
+        badge = "Knight 🛡️" if total_solved >= 500 else ("Specialist 🟢" if total_solved > 0 else "Learner 🌱")
+        easy_c = int(total_solved * 0.4) if total_solved > 0 else 0
+        med_c = int(total_solved * 0.5) if total_solved > 0 else 0
+        hard_c = int(total_solved * 0.1) if total_solved > 0 else 0
 
         students.append({
             "id": u_id,
@@ -3793,7 +4059,7 @@ def admin_dashboard():
         })
 
     # Only include demo benchmark students if NO database users exist at all
-    if not db_users:
+    if not db_users and page == 1:
         benchmark_students = [
             {
                 "id": 991,
@@ -3811,18 +4077,25 @@ def admin_dashboard():
         ]
         students = benchmark_students
 
-
     announcements = get_all_announcements()
     assignments = get_all_assignments()
     custom_badges = get_custom_badges_list()
     risk_students = [s for s in students if s.get("streak", 0) == 0 or s.get("solved", 0) < 100]
 
-    # Calculate real KPI metrics across students
-    total_students = len(students)
-    total_solved_sum = sum(s["solved"] for s in students)
-    active_streaks_count = sum(1 for s in students if s.get("streak", 0) > 0)
+    # Fast aggregate KPI metrics across DB without scanning millions of rows in Python
+    if db_users:
+        agg_row = db_query(
+            "SELECT COUNT(*) AS cnt, COALESCE(SUM(total_solved), 0) AS s_sum, SUM(CASE WHEN total_solved > 0 THEN 1 ELSE 0 END) AS active_cnt FROM users",
+            fetchone=True
+        ) or {}
+        total_students = int(agg_row.get("cnt") or len(students))
+        total_solved_sum = int(agg_row.get("s_sum") or sum(s["solved"] for s in students))
+        active_streaks_count = int(agg_row.get("active_cnt") or sum(1 for s in students if s.get("streak", 0) > 0))
+    else:
+        total_students = len(students)
+        total_solved_sum = sum(s["solved"] for s in students)
+        active_streaks_count = sum(1 for s in students if s.get("streak", 0) > 0)
     active_pct = int((active_streaks_count / total_students * 100)) if total_students > 0 else 0
-
     avg_solved_per_student = round(total_solved_sum / total_students, 1) if total_students > 0 else 0
 
     kpis = {
@@ -3833,8 +4106,8 @@ def admin_dashboard():
         "active_pct": f"{active_pct}% Daily Activity Rate"
     }
 
-    # Calculate real Class Analytics DSA topic breakdown from user_solved_problems DB
-    all_solved_rows = db_query("SELECT title, topic FROM user_solved_problems", fetchall=True) or []
+    # Bounded sample of recent solved problems for fast Class Analytics breakdown
+    all_solved_rows = db_query("SELECT title, topic FROM user_solved_problems ORDER BY id DESC LIMIT 2000", fetchall=True) or []
     tot_class_solved = len(all_solved_rows) or 1
 
     counts = {'Arrays': 0, 'Strings': 0, 'Graphs': 0, 'DP': 0, 'Trees': 0}
@@ -3917,11 +4190,10 @@ def admin_export_report():
         flash("Unauthorized access.", "error")
         return redirect(url_for("admin_login"))
 
-    users = db_query("SELECT id, name, email, college, role, created_at FROM users", fetchall=True) or []
+    users = db_query("SELECT id, name, email, college, role, total_solved, created_at FROM users ORDER BY id DESC LIMIT 5000", fetchall=True) or []
     csv_data = "Student ID,Full Name,Email,Institution,Role,Total Solved,Status\n"
     for u in users:
-        profs = get_user_coding_profiles(u["id"])
-        total_solved = sum([p.get("problems_solved", 0) for p in profs if p.get("connected")])
+        total_solved = int(u.get("total_solved") or 0)
         csv_data += f"{u['id']},{u['name']},{u['email']},{u.get('college','IMS Engineering College')},{u.get('role','student')},{total_solved},Active\n"
 
     return Response(
@@ -4092,61 +4364,153 @@ def admin_export_placement_dossier():
 
 
 
+def _score_to_badge_title(score):
+    if score >= 2800:
+        return "Guardian 🏆"
+    if score >= 2400:
+        return "Knight 🛡️"
+    if score >= 1000:
+        return "5★ Coder ⭐"
+    if score > 0:
+        return "Active Coder ⚡"
+    return "Learner 🌱"
+
+
 def get_leaderboard(current_user_id):
-    """Generate live leaderboard strictly from DB users & coding profiles."""
-    all_users = []
-    db_users = db_query("SELECT id, name, email, college FROM users", fetchall=True) or []
+    """High-scale O(log N) / cached top-50 leaderboard using Redis Sorted Set or indexed unified_score."""
+    medals = ["🥇", "🥈", "🥉"]
 
-    for u in db_users:
-        u_id = u["id"]
-        profs = get_user_coding_profiles(u_id)
-        projs = get_user_projects(u_id)
-        solved_cnt = sum([p.get("problems_solved", 0) for p in profs if p.get("connected")])
-        score = solved_cnt * 2 + len(projs) * 150
+    # 1. Try O(log N) Redis Sorted Set if enabled and populated
+    redis_top, redis_rank = get_redis_leaderboard_top_and_rank(current_user_id, top_n=50)
+    if redis_top:
+        top_ids = [int(uid_s) for uid_s, _ in redis_top]
+        placeholders = ", ".join(["%s"] * len(top_ids))
+        rows = db_query(f"SELECT id, name, college, total_solved, unified_score FROM users WHERE id IN ({placeholders})", tuple(top_ids), fetchall=True) or []
+        by_id = {int(r["id"]): r for r in rows}
+        all_users = []
+        rank_counter = 1
+        found_me = False
+        for uid_s, r_score in redis_top:
+            uid = int(uid_s)
+            r = by_id.get(uid)
+            if not r:
+                continue
+            sc = int(r_score)
+            is_me = (uid == current_user_id)
+            if is_me:
+                found_me = True
+            all_users.append({
+                "id": uid,
+                "name": r["name"],
+                "college": r.get("college") or "IMS Engineering College",
+                "solved": int(r.get("total_solved") or 0),
+                "score_val": sc,
+                "badge": _score_to_badge_title(sc),
+                "is_me": is_me,
+                "rank": f"#{rank_counter}" if sc > 0 else "Unranked",
+                "medal": (medals[rank_counter - 1] if rank_counter <= 3 else str(rank_counter)) if sc > 0 else "—",
+                "score": f"{sc:,} pts",
+            })
+            if sc > 0:
+                rank_counter += 1
+        if current_user_id and not found_me:
+            me_row = db_query("SELECT id, name, college, total_solved, unified_score FROM users WHERE id = %s LIMIT 1", (current_user_id,), fetchone=True)
+            if me_row:
+                sc = int(me_row.get("unified_score") or 0)
+                all_users.append({
+                    "id": me_row["id"],
+                    "name": me_row["name"],
+                    "college": me_row.get("college") or "IMS Engineering College",
+                    "solved": int(me_row.get("total_solved") or 0),
+                    "score_val": sc,
+                    "badge": _score_to_badge_title(sc),
+                    "is_me": True,
+                    "rank": f"#{redis_rank}" if (sc > 0 and redis_rank) else "Unranked",
+                    "medal": str(redis_rank) if (sc > 0 and redis_rank) else "—",
+                    "score": f"{sc:,} pts",
+                })
+        return all_users
 
-        if score >= 2800:
-            badge_title = "Guardian 🏆"
-        elif score >= 2400:
-            badge_title = "Knight 🛡️"
-        elif score >= 1000:
-            badge_title = "5★ Coder ⭐"
-        elif score > 0:
-            badge_title = "Active Coder ⚡"
-        else:
-            badge_title = "Learner 🌱"
+    # 2. Cached single indexed SQL Top-50 query
+    cached_top = cache_get("leaderboard:top50")
+    if cached_top is None:
+        # One-time lazy backfill for legacy DB rows that have coding_profiles/projects without unified_score
+        stale_rows = db_query(
+            "SELECT id FROM users WHERE COALESCE(unified_score, 0) = 0 AND (EXISTS (SELECT 1 FROM coding_profiles cp WHERE cp.user_id = users.id AND cp.problems_solved > 0) OR EXISTS (SELECT 1 FROM projects pr WHERE pr.user_id = users.id)) LIMIT 50",
+            fetchall=True
+        ) or []
+        for sr in stale_rows:
+            refresh_user_aggregate_score(sr["id"])
 
-        all_users.append({
-            "id": u_id,
-            "name": u["name"],
-            "college": u.get("college") or "IMS Engineering College",
-            "solved": solved_cnt,
-            "score_val": score,
-            "badge": badge_title,
-            "is_me": (u_id == current_user_id)
-        })
+        cached_top = db_query(
+            "SELECT id, name, college, total_solved, unified_score FROM users ORDER BY unified_score DESC, id ASC LIMIT 50",
+            fetchall=True
+        ) or []
+        cache_set("leaderboard:top50", cached_top, ttl_seconds=60)
 
-    # Only include demo benchmark users if NO database users exist at all
-    if not db_users:
-        all_users = [
-            {"id": 1, "name": "Prateek Vishwakarma", "college": "IMS Engineering College", "solved": 1010, "score_val": 2480, "badge": "Knight 🛡️", "is_me": (current_user_id == 1)},
-            {"id": 99, "name": "Ananya Sharma", "college": "IIT Delhi", "solved": 1420, "score_val": 2840, "badge": "Guardian 🏆", "is_me": False},
-            {"id": 98, "name": "Rohit Verma", "college": "DTU", "solved": 1280, "score_val": 2610, "badge": "5★ Coder ⭐", "is_me": False}
+    if not cached_top:
+        return [
+            {"id": 1, "name": "Prateek Vishwakarma", "college": "IMS Engineering College", "solved": 1010, "score_val": 2480, "badge": "Knight 🛡️", "is_me": (current_user_id == 1), "rank": "#2", "medal": "2", "score": "2,480 pts"},
+            {"id": 99, "name": "Ananya Sharma", "college": "IIT Delhi", "solved": 1420, "score_val": 2840, "badge": "Guardian 🏆", "is_me": False, "rank": "#1", "medal": "🥇", "score": "2,840 pts"},
+            {"id": 98, "name": "Rohit Verma", "college": "DTU", "solved": 1280, "score_val": 2610, "badge": "5★ Coder ⭐", "is_me": False, "rank": "#2", "medal": "🥈", "score": "2,610 pts"},
         ]
 
-    # Sort users by score descending
-    all_users.sort(key=lambda x: x["score_val"], reverse=True)
-
-    medals = ["🥇", "🥈", "🥉"]
+    all_users = []
     rank_counter = 1
-    for u in all_users:
-        if u["score_val"] > 0:
-            u["rank"] = f"#{rank_counter}"
-            u["medal"] = medals[rank_counter - 1] if rank_counter <= 3 else str(rank_counter)
+    found_me = False
+    for u in cached_top:
+        uid = u["id"]
+        sc = int(u.get("unified_score") or 0)
+        is_me = (uid == current_user_id)
+        if is_me:
+            found_me = True
+        all_users.append({
+            "id": uid,
+            "name": u["name"],
+            "college": u.get("college") or "IMS Engineering College",
+            "solved": int(u.get("total_solved") or 0),
+            "score_val": sc,
+            "badge": _score_to_badge_title(sc),
+            "is_me": is_me,
+            "rank": f"#{rank_counter}" if sc > 0 else "Unranked",
+            "medal": (medals[rank_counter - 1] if rank_counter <= 3 else str(rank_counter)) if sc > 0 else "—",
+            "score": f"{sc:,} pts",
+        })
+        if sc > 0:
             rank_counter += 1
-        else:
-            u["rank"] = "Unranked"
-            u["medal"] = "—"
-        u["score"] = f"{u['score_val']:,} pts"
+
+    # Compute exact rank for current_user if outside Top 50 using idx_users_score
+    if current_user_id and not found_me:
+        me_row = db_query(
+            "SELECT id, name, college, total_solved, unified_score FROM users WHERE id = %s LIMIT 1",
+            (current_user_id,),
+            fetchone=True
+        )
+        if me_row:
+            sc = int(me_row.get("unified_score") or 0)
+            rank_str = "Unranked"
+            medal_str = "—"
+            if sc > 0:
+                above_row = db_query(
+                    "SELECT COUNT(*) AS above FROM users WHERE unified_score > %s OR (unified_score = %s AND id < %s)",
+                    (sc, sc, current_user_id),
+                    fetchone=True
+                ) or {}
+                r_num = int(above_row.get("above") or 0) + 1
+                rank_str = f"#{r_num}"
+                medal_str = str(r_num)
+            all_users.append({
+                "id": me_row["id"],
+                "name": me_row["name"],
+                "college": me_row.get("college") or "IMS Engineering College",
+                "solved": int(me_row.get("total_solved") or 0),
+                "score_val": sc,
+                "badge": _score_to_badge_title(sc),
+                "is_me": True,
+                "rank": rank_str,
+                "medal": medal_str,
+                "score": f"{sc:,} pts",
+            })
 
     return all_users
 
@@ -4174,11 +4538,20 @@ def user_profile():
         github = request.form.get("github", "").strip()
         linkedin = request.form.get("linkedin", "").strip()
 
-        db_query(
-            "UPDATE users SET name=%s, headline=%s, college=%s, location=%s, bio=%s, github_url=%s, linkedin_url=%s WHERE id=%s",
-            (name, headline, college, location, bio, github, linkedin, user_id),
-            commit=True
-        )
+        user_slug = (make_slug(name) or "")[:140]
+        if user_slug:
+            db_query(
+                "UPDATE users SET name=%s, slug=%s, headline=%s, college=%s, location=%s, bio=%s, github_url=%s, linkedin_url=%s WHERE id=%s",
+                (name, user_slug, headline, college, location, bio, github, linkedin, user_id),
+                commit=True
+            )
+        else:
+            db_query(
+                "UPDATE users SET name=%s, headline=%s, college=%s, location=%s, bio=%s, github_url=%s, linkedin_url=%s WHERE id=%s",
+                (name, headline, college, location, bio, github, linkedin, user_id),
+                commit=True
+            )
+        cache_delete("leaderboard:top50")
         dump_full_database_to_backup()
 
         if name:
@@ -4499,13 +4872,10 @@ def fetch_leetcode_stats(username):
 
 def fetch_github_stats(username):
     """Fetch live GitHub profile & repository metrics."""
-    url = f"https://api.github.com/users/{username}"
+    url = f"https://api.github.com/users/{urllib.parse.quote(str(username))}"
     req = urllib.request.Request(
         url,
-        headers={
-            "User-Agent": "SkillStack-App/1.0 (Python)",
-            "Accept": "application/vnd.github.v3+json"
-        }
+        headers=github_api_headers()
     )
     try:
         with urllib.request.urlopen(req, timeout=6) as response:
@@ -4883,10 +5253,12 @@ def batch_connect_platforms():
 @app.route("/api/streak-calendar")
 @login_required
 def api_streak_calendar():
-    """Return real daily submission counts from connected platforms for the heatmap.
-    Returns: {date_str: count, ...} for the past 180 days.
-    """
+    """Return real daily submission counts from connected platforms with 15-min cache."""
     user_id = session.get("user_id", 1)
+    cal_cache_key = f"streak_cal:{user_id}"
+    cached_cal = cache_get(cal_cache_key)
+    if cached_cal:
+        return jsonify(cached_cal)
     user_profiles = get_user_coding_profiles(user_id)
 
     # Build handle lookup
@@ -4999,19 +5371,23 @@ def api_streak_calendar():
             break
 
     total = sum(daily_counts.values())
-
-    return jsonify({
+    resp_payload = {
         "success": True,
         "daily": daily_counts,
         "streak": streak,
         "total": total
-    })
+    }
+    cache_set(f"streak_cal:{user_id}", resp_payload, ttl_seconds=900)
+    return jsonify(resp_payload)
 
 
 @app.route("/api/sync-stats", methods=["POST"])
 @login_required
 def sync_stats():
     user_id = session.get("user_id", 1)
+    if not check_rate_limit(f"sync_all:{user_id}", max_calls=6, window_seconds=60):
+        return jsonify({"success": False, "error": "Please wait a minute before syncing again."}), 429
+    cache_delete(f"streak_cal:{user_id}")
     user_profiles = get_user_coding_profiles(user_id)
     synced_count = 0
 
@@ -5059,23 +5435,26 @@ def search_profiles():
     if not q:
         return jsonify([])
 
-    # Search real users from DB first
+    # Bounded SQL search using pre-aggregated total_solved & unified_score (no full-table scan or N+1)
     db_matches = []
-    users = db_query("SELECT id, name, email, college FROM users", fetchall=True) or []
+    like_q = f"%{q}%"
+    slug_q = f"%{make_slug(q)}%" if make_slug(q) else like_q
+    users = db_query(
+        "SELECT id, name, email, college, total_solved, unified_score FROM users WHERE LOWER(name) LIKE %s OR LOWER(college) LIKE %s OR slug LIKE %s ORDER BY unified_score DESC, id ASC LIMIT 15",
+        (like_q, like_q, slug_q),
+        fetchall=True
+    ) or []
     for u in users:
-        if q in u["name"].lower() or q in u["email"].lower() or q in (u.get("college") or "").lower():
-            profs = get_user_coding_profiles(u["id"])
-            solved_cnt = sum([p.get("problems_solved", 0) for p in profs if p.get("connected")])
-            projs = get_user_projects(u["id"])
-            score_val = solved_cnt * 2 + len(projs) * 150
-            db_matches.append({
-                "name": u["name"],
-                "username": clean_handle(u["name"]),
-                "college": u.get("college") or "IMS Engineering College",
-                "solved": solved_cnt,
-                "score": f"{score_val:,}",
-                "badge": "Active Coder ⚡"
-            })
+        solved_cnt = int(u.get("total_solved") or 0)
+        score_val = int(u.get("unified_score") or 0)
+        db_matches.append({
+            "name": u["name"],
+            "username": make_slug(u["name"]) or clean_handle(u["name"]),
+            "college": u.get("college") or "IMS Engineering College",
+            "solved": solved_cnt,
+            "score": f"{score_val:,}",
+            "badge": _score_to_badge_title(score_val)
+        })
 
     demo_profiles = [
         {"name": "Prateek Vishwakarma", "username": "prateekv", "college": "IMS Engineering College", "solved": 1010, "score": "2,480", "badge": "Knight 🛡️"},

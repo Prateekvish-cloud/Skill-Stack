@@ -76,3 +76,14 @@ Once containers are running:
 | **Restart Containers** | `docker compose restart` |
 | **View Database Container Logs** | `docker compose logs -f db` |
 | **Shutdown & Remove Volumes** | `docker compose down -v` |
+
+---
+
+## ⚡ High-Scale Production Checklist (Heavy Traffic & Millions of Users)
+
+SkillStack includes connection pooling, SQLite WAL mode, B-tree indexes, pre-aggregated leaderboard scoring, IP rate limiting, and Redis + multi-threaded Gunicorn support out of the box. To scale into hundreds of thousands of concurrent users and crores of registered profiles:
+
+1. **Database (`DATABASE_URL` + PgBouncer):** Use managed PostgreSQL (primary + read replicas) behind PgBouncer instead of SQLite. Set `DB_POOL_MAX=20` per app worker.
+2. **Shared Cache & Leaderboard (`REDIS_URL`):** Connect Managed Redis for shared rate limits, streak/contest caches, and `O(log N)` global leaderboard rankings (`ss:lb:scores`).
+3. **Email & Sync Offloading (`RESEND_API_KEY`, `ASYNC_EMAIL=1`, `GITHUB_TOKEN`):** Avoid Gmail SMTP limits (`~500/day`) and GitHub's unauthenticated `60/hr` IP cap.
+4. **Edge CDN & Horizontal Auto-Scaling:** Place Cloudflare CDN in front of `/static/*` and `/p/<slug>`, and run multiple stateless Gunicorn `gthread` containers behind a Load Balancer (`WEB_CONCURRENCY`, `GUNICORN_THREADS=8`).
