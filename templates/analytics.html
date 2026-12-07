@@ -17,6 +17,7 @@
         <button class="btn-secondary plat-tab" data-plat="gfg" onclick="filterAnalytics('gfg', this)" style="color:#2f8d46;">● GeeksforGeeks</button>
         <button class="btn-secondary plat-tab" data-plat="codechef" onclick="filterAnalytics('codechef', this)" style="color:#c9820f;">★ CodeChef</button>
         <button class="btn-secondary plat-tab" data-plat="leetcode" onclick="filterAnalytics('leetcode', this)" style="color:#ffa726;">◈ LeetCode</button>
+        <button class="btn-secondary plat-tab" data-plat="codeforces" onclick="filterAnalytics('codeforces', this)" style="color:#e0505a;">◆ Codeforces</button>
         <button class="btn-secondary plat-tab" data-plat="hackerrank" onclick="filterAnalytics('hackerrank', this)" style="color:#2ec866;">■ HackerRank</button>
       </div>
 
@@ -24,7 +25,7 @@
         <div class="stat-box-sm" style="background:rgba(35,36,28,0.6); padding:8px 14px; border-radius:10px; border:1px solid var(--border);">
           <span style="font-size:11px; color:var(--muted); text-transform:uppercase;">Top Platform Solved</span>
           <div style="font-weight:700; font-size:16px; color:#39d353;" id="statPeak">
-            {{ peak_solved }} <small style="font-size:11px; color:#2f8d46;">(GFG)</small>
+            {{ peak_solved }} <small style="font-size:11px; color:#2f8d46;">({{ peak_platform }})</small>
           </div>
         </div>
         <div class="stat-box-sm" style="background:rgba(35,36,28,0.6); padding:8px 14px; border-radius:10px; border:1px solid var(--border);">
@@ -41,7 +42,7 @@
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
         <div>
           <h2 style="margin:0;" id="chartTitle">Multi-Platform Solved Progression</h2>
-          <span style="font-size:11px; color:var(--muted);">Vertical Axis (Y-Axis) = Exact Count of Solved Problems (0 to {{ peak_solved }})</span>
+          <span id="chartRangeSub" style="font-size:11px; color:var(--muted);">Vertical Axis (Y-Axis) = Exact Count of Solved Problems (0 to {{ peak_solved }})</span>
         </div>
         <span style="font-size:12px; color:var(--muted);" id="chartSubText">{{ contests|length }} Connected Profiles Tracked</span>
       </div>
@@ -83,11 +84,18 @@
 {% block scripts %}
 <script>
   const chartDs = {{ chart_datasets | tojson }};
+  const counts = chartDs.counts || {};
+  const gfgCount = counts.gfg ?? (chartDs.gfg ? chartDs.gfg[chartDs.gfg.length - 1] : 0);
+  const ccCount = counts.cc ?? (chartDs.cc ? chartDs.cc[chartDs.cc.length - 1] : 0);
+  const lcCount = counts.lc ?? (chartDs.lc ? chartDs.lc[chartDs.lc.length - 1] : 0);
+  const cfCount = counts.cf ?? (chartDs.cf ? chartDs.cf[chartDs.cf.length - 1] : 0);
+  const hrCount = counts.hr ?? (chartDs.hr ? chartDs.hr[chartDs.hr.length - 1] : 0);
 
   const fullDatasets = {
     'gfg': {
-      label: 'GeeksforGeeks Solved (81)',
-      data: chartDs.gfg,
+      platformName: 'GeeksforGeeks',
+      label: `GeeksforGeeks Solved (${gfgCount})`,
+      data: chartDs.gfg || [0, 0, 0, 0, 0],
       borderColor: '#2f8d46',
       backgroundColor: 'rgba(47, 141, 70, 0.15)',
       fill: true,
@@ -95,8 +103,9 @@
       borderWidth: 2.5
     },
     'codechef': {
-      label: 'CodeChef Solved (36)',
-      data: chartDs.cc,
+      platformName: 'CodeChef',
+      label: `CodeChef Solved (${ccCount})`,
+      data: chartDs.cc || [0, 0, 0, 0, 0],
       borderColor: '#c9820f',
       backgroundColor: 'rgba(201, 130, 15, 0.15)',
       fill: true,
@@ -104,17 +113,29 @@
       borderWidth: 2.5
     },
     'leetcode': {
-      label: 'LeetCode Solved (27)',
-      data: chartDs.lc,
+      platformName: 'LeetCode',
+      label: `LeetCode Solved (${lcCount})`,
+      data: chartDs.lc || [0, 0, 0, 0, 0],
       borderColor: '#ffa726',
       backgroundColor: 'rgba(255, 167, 38, 0.15)',
       fill: true,
       tension: 0.35,
       borderWidth: 2.5
     },
+    'codeforces': {
+      platformName: 'Codeforces',
+      label: `Codeforces Solved (${cfCount})`,
+      data: chartDs.cf || [0, 0, 0, 0, 0],
+      borderColor: '#e0505a',
+      backgroundColor: 'rgba(224, 80, 90, 0.15)',
+      fill: true,
+      tension: 0.35,
+      borderWidth: 2.5
+    },
     'hackerrank': {
-      label: 'HackerRank Solved (26)',
-      data: chartDs.hr,
+      platformName: 'HackerRank',
+      label: `HackerRank Solved (${hrCount})`,
+      data: chartDs.hr || [0, 0, 0, 0, 0],
       borderColor: '#2ec866',
       backgroundColor: 'rgba(46, 200, 102, 0.15)',
       fill: true,
@@ -123,12 +144,14 @@
     }
   };
 
+  const allSeries = [fullDatasets.gfg, fullDatasets.codechef, fullDatasets.leetcode, fullDatasets.codeforces, fullDatasets.hackerrank];
+
   const chartCtx = document.getElementById('analyticsChart').getContext('2d');
   const analyticsChart = new Chart(chartCtx, {
     type: 'line',
     data: {
       labels: chartDs.labels,
-      datasets: [fullDatasets.gfg, fullDatasets.codechef, fullDatasets.leetcode, fullDatasets.hackerrank]
+      datasets: allSeries
     },
     options: {
       responsive: true,
@@ -138,7 +161,8 @@
         tooltip: {
           callbacks: {
             label: function(context) {
-              return context.dataset.label.split(' ')[0] + ': ' + context.parsed.y + ' Problems Solved';
+              const name = context.dataset.platformName || context.dataset.label;
+              return `${name}: ${context.parsed.y} Problems Solved`;
             }
           }
         }
@@ -148,7 +172,7 @@
           beginAtZero: true,
           title: { display: true, text: 'Problems Solved', color: '#a8a396' },
           grid: { color: 'rgba(86, 84, 73, 0.3)' }, 
-          ticks: { color: '#a8a396', stepSize: 10 } 
+          ticks: { color: '#a8a396', precision: 0 } 
         },
         x: { grid: { color: 'rgba(86, 84, 73, 0.3)' }, ticks: { color: '#a8a396' } }
       }
@@ -164,16 +188,30 @@
     const rows = document.querySelectorAll('.contest-row');
     rows.forEach(r => {
       if (plat === 'all' || r.getAttribute('data-plat') === plat) {
-        r.style.display = 'grid';
+        r.style.display = '';
       } else {
         r.style.display = 'none';
       }
     });
 
     if (plat === 'all') {
-      analyticsChart.data.datasets = [fullDatasets.gfg, fullDatasets.codechef, fullDatasets.leetcode, fullDatasets.hackerrank];
+      analyticsChart.data.datasets = allSeries;
     } else if (fullDatasets[plat]) {
       analyticsChart.data.datasets = [fullDatasets[plat]];
+    }
+    const maxVal = Math.max(
+      0,
+      ...analyticsChart.data.datasets.flatMap(ds => ds.data || [0])
+    );
+    const rangeSub = document.getElementById('chartRangeSub');
+    if (rangeSub) {
+      rangeSub.textContent = `Vertical Axis (Y-Axis) = Exact Count of Solved Problems (0 to ${maxVal})`;
+    }
+    const titleEl = document.getElementById('chartTitle');
+    if (titleEl) {
+      titleEl.textContent = plat === 'all'
+        ? 'Multi-Platform Solved Progression'
+        : `${fullDatasets[plat].platformName} Solved Progression`;
     }
     analyticsChart.update();
   }

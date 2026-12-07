@@ -2884,6 +2884,43 @@ def forgot_password():
     return render_template("forgot_password.html")
 
 
+def build_platform_chart_datasets(connected_platforms):
+    """Build consistent 5-month problem progression series & exact counts for GFG, CC, LC, HR, and CF."""
+    now = datetime.utcnow()
+    labels = []
+    cur_months = now.year * 12 + (now.month - 1)
+    for offset in range(-4, 1):
+        tm = cur_months + offset
+        y, m = divmod(tm, 12)
+        labels.append(datetime(y, m + 1, 1).strftime("%b"))
+
+    def _cnt(keys):
+        for p in connected_platforms:
+            if (p.get("key") or "").lower() in keys:
+                return int(p.get("problems_solved") or 0)
+        return 0
+
+    def _series(val):
+        return [int(val * 0.2), int(val * 0.4), int(val * 0.65), int(val * 0.85), val]
+
+    counts = {
+        "gfg": _cnt({"geeksforgeeks", "gfg"}),
+        "cc": _cnt({"codechef"}),
+        "lc": _cnt({"leetcode"}),
+        "hr": _cnt({"hackerrank", "hr"}),
+        "cf": _cnt({"codeforces", "cf"}),
+    }
+    return {
+        "labels": labels,
+        "gfg": _series(counts["gfg"]),
+        "cc": _series(counts["cc"]),
+        "lc": _series(counts["lc"]),
+        "hr": _series(counts["hr"]),
+        "cf": _series(counts["cf"]),
+        "counts": counts,
+    }
+
+
 @app.route("/portfolio/<username>")
 @app.route("/p/<username>")
 def public_portfolio(username):
@@ -3035,18 +3072,7 @@ def public_portfolio(username):
         else:
             topic_counts['Arrays'] += 1
 
-    gfg_solved = next((p['problems_solved'] for p in connected_platforms if p['key'] in ['geeksforgeeks','gfg']), 0)
-    cc_solved = next((p['problems_solved'] for p in connected_platforms if p['key'] == 'codechef'), 0)
-    lc_solved = next((p['problems_solved'] for p in connected_platforms if p['key'] == 'leetcode'), 0)
-    hr_solved = next((p['problems_solved'] for p in connected_platforms if p['key'] in ['hackerrank','hr']), 0)
-
-    chart_datasets = {
-        "labels": ["Jan", "Feb", "Mar", "Apr", "May"],
-        "gfg": [int(gfg_solved * 0.2), int(gfg_solved * 0.4), int(gfg_solved * 0.65), int(gfg_solved * 0.85), gfg_solved],
-        "cc": [int(cc_solved * 0.2), int(cc_solved * 0.45), int(cc_solved * 0.65), int(cc_solved * 0.85), cc_solved],
-        "lc": [int(lc_solved * 0.2), int(lc_solved * 0.4), int(lc_solved * 0.65), int(lc_solved * 0.85), lc_solved],
-        "hr": [int(hr_solved * 0.2), int(hr_solved * 0.4), int(hr_solved * 0.65), int(hr_solved * 0.85), hr_solved]
-    }
+    chart_datasets = build_platform_chart_datasets(connected_platforms)
 
     return render_template(
         "public_portfolio.html",
@@ -3477,18 +3503,7 @@ def dashboard():
         else:
             topic_counts['Arrays'] += 1
 
-    gfg_solved = next((p['problems_solved'] for p in connected_platforms if p['key'] in ['geeksforgeeks','gfg']), 0)
-    cc_solved = next((p['problems_solved'] for p in connected_platforms if p['key'] == 'codechef'), 0)
-    lc_solved = next((p['problems_solved'] for p in connected_platforms if p['key'] == 'leetcode'), 0)
-    hr_solved = next((p['problems_solved'] for p in connected_platforms if p['key'] in ['hackerrank','hr']), 0)
-
-    chart_datasets = {
-        "labels": ["Jan", "Feb", "Mar", "Apr", "May"],
-        "gfg": [int(gfg_solved * 0.2), int(gfg_solved * 0.4), int(gfg_solved * 0.65), int(gfg_solved * 0.85), gfg_solved],
-        "cc": [int(cc_solved * 0.2), int(cc_solved * 0.45), int(cc_solved * 0.65), int(cc_solved * 0.85), cc_solved],
-        "lc": [int(lc_solved * 0.2), int(lc_solved * 0.4), int(lc_solved * 0.65), int(lc_solved * 0.85), lc_solved],
-        "hr": [int(hr_solved * 0.2), int(hr_solved * 0.4), int(hr_solved * 0.65), int(hr_solved * 0.85), hr_solved]
-    }
+    chart_datasets = build_platform_chart_datasets(connected_platforms)
 
     # Dynamic Live Daily Challenge (LeetCode GraphQL or GFG POTD) & Fallback Candidates
     solved_titles = set((r.get('title') or '').lower() for r in solved_rows)
@@ -4025,82 +4040,72 @@ def analytics():
     user_platforms = get_user_coding_profiles(user_id)
     connected = [p for p in user_platforms if p.get("connected") and p["key"] != "github"]
 
-    total_solved = sum(p.get("problems_solved", 0) for p in connected)
-
-    gfg_solved = next((p['problems_solved'] for p in connected if p['key'] in ['geeksforgeeks','gfg']), 0)
-    cc_solved = next((p['problems_solved'] for p in connected if p['key'] == 'codechef'), 0)
-    lc_solved = next((p['problems_solved'] for p in connected if p['key'] == 'leetcode'), 0)
-    hr_solved = next((p['problems_solved'] for p in connected if p['key'] in ['hackerrank','hr']), 0)
-    cf_solved = next((p['problems_solved'] for p in connected if p['key'] in ['codeforces','cf']), 0)
+    total_solved = sum(int(p.get("problems_solved") or 0) for p in connected)
+    chart_datasets = build_platform_chart_datasets(connected)
+    counts = chart_datasets["counts"]
 
     plat_counts = {
-        "GFG": gfg_solved,
-        "CodeChef": cc_solved,
-        "LeetCode": lc_solved,
-        "HackerRank": hr_solved,
-        "Codeforces": cf_solved
+        "GFG": counts["gfg"],
+        "CodeChef": counts["cc"],
+        "LeetCode": counts["lc"],
+        "HackerRank": counts["hr"],
+        "Codeforces": counts["cf"],
     }
     peak_platform = max(plat_counts, key=plat_counts.get) if any(plat_counts.values()) else "GFG"
     peak_solved = plat_counts.get(peak_platform, 0)
 
     contests = []
+    today_date = datetime.utcnow().strftime("%Y-%m-%d")
 
     for p in connected:
-        solved = p.get("problems_solved", 0)
+        solved = int(p.get("problems_solved") or 0)
         p_rating = p.get("rating")
-        k = p["key"]
+        k = (p.get("key") or "").lower()
         if k == "leetcode":
+            canon_plat = "leetcode"
             plat_label = "◈ LeetCode"
             c_name = "LeetCode Live Submissions Sync"
             rank_str = f"{solved} Solved"
         elif k in ["geeksforgeeks", "gfg"]:
+            canon_plat = "gfg"
             plat_label = "● GFG"
             c_name = "GeeksforGeeks Submissions & Score Sync"
             rank_str = p_rating if (p_rating and "Not" not in str(p_rating)) else f"{solved} Solved"
         elif k == "codechef":
+            canon_plat = "codechef"
             plat_label = "★ CodeChef"
             c_name = "CodeChef Recent Submissions Sync"
             rank_str = p_rating if (p_rating and "Not" not in str(p_rating)) else f"{solved} Solved"
         elif k in ["hackerrank", "hr"]:
+            canon_plat = "hackerrank"
             plat_label = "■ HackerRank"
             c_name = "HackerRank Recent Challenges Sync"
             rank_str = p_rating if (p_rating and "Not" not in str(p_rating)) else f"{solved} Solved"
         elif k in ["codeforces", "cf"]:
+            canon_plat = "codeforces"
             plat_label = "◆ Codeforces"
             c_name = "Codeforces Submissions Sync"
             rank_str = p_rating if (p_rating and "Not" not in str(p_rating)) else f"{solved} Solved"
         else:
+            canon_plat = k
             plat_label = f"◈ {p.get('name', k.upper())}"
             c_name = f"{p.get('name', k.upper())} Submissions Sync"
             rank_str = f"{solved} Solved"
 
-        if solved > 0:
-            contests.append({
-                "platform": k,
-                "plat_label": plat_label,
-                "name": c_name,
-                "date": "2026-05-01",
-                "rank": rank_str,
-                "positive": True,
-                "delta": f"+{solved}",
-                "rating": f"{solved} Solved"
-            })
+        sync_date = p.get("last_synced")
+        if not sync_date or sync_date in ("Never", "Recently"):
+            sync_date = today_date
 
-    chart_datasets = {
-        "labels": ["Jan", "Feb", "Mar", "Apr", "May"],
-        "gfg": [int(gfg_solved * 0.2), int(gfg_solved * 0.4), int(gfg_solved * 0.65), int(gfg_solved * 0.85), gfg_solved],
-        "cc": [int(cc_solved * 0.2), int(cc_solved * 0.45), int(cc_solved * 0.65), int(cc_solved * 0.85), cc_solved],
-        "lc": [int(lc_solved * 0.2), int(lc_solved * 0.4), int(lc_solved * 0.65), int(lc_solved * 0.85), lc_solved],
-        "hr": [int(hr_solved * 0.2), int(hr_solved * 0.4), int(hr_solved * 0.65), int(hr_solved * 0.85), hr_solved],
-        "cf": [int(cf_solved * 0.2), int(cf_solved * 0.4), int(cf_solved * 0.65), int(cf_solved * 0.85), cf_solved],
-        "counts": {
-            "gfg": gfg_solved,
-            "cc": cc_solved,
-            "lc": lc_solved,
-            "hr": hr_solved,
-            "cf": cf_solved
-        }
-    }
+        contests.append({
+            "platform": canon_plat,
+            "plat_label": plat_label,
+            "name": c_name,
+            "date": sync_date,
+            "rank": rank_str,
+            "positive": True,
+            "delta": f"+{solved}",
+            "rating": f"{solved} Solved"
+        })
 
     return render_template(
         "analytics.html",
