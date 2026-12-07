@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import urllib.request
 import urllib.parse
+from contextlib import contextmanager
 from email.message import EmailMessage
 from datetime import datetime, timedelta
 
@@ -110,6 +111,7 @@ _POOLED_CONN_IDS = set()
 _WAL_INITIALIZED_PATHS = set()
 _WAL_LOCK = threading.Lock()
 _BACKUP_FILE_LOCK = threading.Lock()
+_TX_LOCAL = threading.local()
 
 
 def _get_pg_pool():
@@ -156,25 +158,34 @@ def get_db_connection():
                 user=os.getenv("MYSQL_USER", "root"),
                 password=os.getenv("MYSQL_PASSWORD", ""),
                 database=os.getenv("MYSQL_DB", "skill_stack"),
-                connect_timeout=3
+                connect_timeout=3,
+                autocommit=False,
             )
+            conn.autocommit = False
             DB_MODE = "mysql"
             return conn, False
         except Exception as my_err:
             print(f"MySQL note: {my_err}")
 
-    # 3. SQLite WAL fallback (local dev / single-node disk)
+    # 3. SQLite WAL fallback (strict ACID durability + foreign keys per connection)
     DB_MODE = "sqlite"
     db_path = os.path.join(os.path.dirname(__file__), "skill_stack.db")
     conn = sqlite3.connect(db_path, timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 10000;")
+    except Exception:
+        pass
+    sync_mode = (os.getenv("SQLITE_SYNCHRONOUS", "FULL").strip().upper() or "FULL")
+    if sync_mode not in ("FULL", "NORMAL", "EXTRA", "OFF"):
+        sync_mode = "FULL"
     with _WAL_LOCK:
         if db_path not in _WAL_INITIALIZED_PATHS:
             try:
                 conn.execute("PRAGMA journal_mode=WAL;")
-                conn.execute("PRAGMA synchronous=NORMAL;")
+                conn.execute(f"PRAGMA synchronous={sync_mode};")
                 conn.execute("PRAGMA temp_store=MEMORY;")
-                conn.execute("PRAGMA busy_timeout=10000;")
                 _WAL_INITIALIZED_PATHS.add(db_path)
             except Exception:
                 pass
@@ -456,7 +467,8 @@ def init_db_tables():
                     used INTEGER DEFAULT 0,
                     attempts INTEGER DEFAULT 0,
                     expires_at INTEGER NOT NULL,
-                    created_at INTEGER NOT NULL
+                    created_at INTEGER NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -470,7 +482,8 @@ def init_db_tables():
                     solved_label TEXT DEFAULT '0 Solved',
                     connected INTEGER DEFAULT 1,
                     last_synced TIMESTAMP,
-                    UNIQUE(user_id, platform)
+                    UNIQUE(user_id, platform),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -480,7 +493,8 @@ def init_db_tables():
                     platform TEXT NOT NULL,
                     status TEXT NOT NULL,
                     message TEXT,
-                    created_at TIMESTAMP
+                    created_at TIMESTAMP,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -494,7 +508,8 @@ def init_db_tables():
                     tags TEXT,
                     repo_url TEXT,
                     demo_url TEXT,
-                    created_at TIMESTAMP
+                    created_at TIMESTAMP,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -502,7 +517,9 @@ def init_db_tables():
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL,
                     badge_name TEXT NOT NULL,
-                    earned_at TIMESTAMP
+                    earned_at TIMESTAMP,
+                    UNIQUE(user_id, badge_name),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -540,7 +557,10 @@ def init_db_tables():
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL,
                     badge_id INTEGER NOT NULL,
-                    awarded_at TIMESTAMP
+                    awarded_at TIMESTAMP,
+                    UNIQUE(user_id, badge_id),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                    FOREIGN KEY (badge_id) REFERENCES custom_badges(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -548,7 +568,8 @@ def init_db_tables():
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL,
                     message TEXT NOT NULL,
-                    sent_at TIMESTAMP
+                    sent_at TIMESTAMP,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -561,7 +582,8 @@ def init_db_tables():
                     topic TEXT,
                     diff TEXT,
                     platform TEXT,
-                    created_at TIMESTAMP
+                    created_at TIMESTAMP,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
         elif DB_MODE == "postgres":
@@ -594,7 +616,7 @@ def init_db_tables():
                 """
                 CREATE TABLE IF NOT EXISTS email_login_verifications (
                     id SERIAL PRIMARY KEY,
-                    user_id INT NOT NULL,
+                    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     token_hash TEXT NOT NULL,
                     otp_hash TEXT NOT NULL,
                     approved INT DEFAULT 0,
@@ -631,7 +653,7 @@ def init_db_tables():
                 """
                 CREATE TABLE IF NOT EXISTS projects (
                     id SERIAL PRIMARY KEY,
-                    user_id INT NOT NULL,
+                    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     title VARCHAR(200) NOT NULL,
                     description TEXT,
                     stars INT DEFAULT 1,
@@ -645,9 +667,10 @@ def init_db_tables():
                 """
                 CREATE TABLE IF NOT EXISTS badges (
                     id SERIAL PRIMARY KEY,
-                    user_id INT NOT NULL,
+                    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     badge_name VARCHAR(150) NOT NULL,
-                    earned_at TIMESTAMP
+                    earned_at TIMESTAMP,
+                    UNIQUE (user_id, badge_name)
                 );
                 """,
                 """
@@ -683,15 +706,16 @@ def init_db_tables():
                 """
                 CREATE TABLE IF NOT EXISTS user_custom_badges (
                     id SERIAL PRIMARY KEY,
-                    user_id INT NOT NULL,
-                    badge_id INT NOT NULL,
-                    awarded_at TIMESTAMP
+                    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    badge_id INT NOT NULL REFERENCES custom_badges(id) ON DELETE CASCADE,
+                    awarded_at TIMESTAMP,
+                    UNIQUE (user_id, badge_id)
                 );
                 """,
                 """
                 CREATE TABLE IF NOT EXISTS nudges (
                     id SERIAL PRIMARY KEY,
-                    user_id INT NOT NULL,
+                    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     message TEXT NOT NULL,
                     sent_at TIMESTAMP
                 );
@@ -699,7 +723,7 @@ def init_db_tables():
                 """
                 CREATE TABLE IF NOT EXISTS user_solved_problems (
                     id SERIAL PRIMARY KEY,
-                    user_id INT NOT NULL,
+                    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     problem_id VARCHAR(255),
                     title VARCHAR(255) NOT NULL,
                     num VARCHAR(100),
@@ -749,7 +773,8 @@ def init_db_tables():
                     used TINYINT(1) DEFAULT 0,
                     attempts INT DEFAULT 0,
                     expires_at BIGINT NOT NULL,
-                    created_at BIGINT NOT NULL
+                    created_at BIGINT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -789,7 +814,8 @@ def init_db_tables():
                     tags VARCHAR(255),
                     repo_url VARCHAR(255),
                     demo_url VARCHAR(255),
-                    created_at DATETIME
+                    created_at DATETIME,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -797,7 +823,9 @@ def init_db_tables():
                     id INT AUTO_INCREMENT PRIMARY KEY,
                     user_id INT NOT NULL,
                     badge_name VARCHAR(150) NOT NULL,
-                    earned_at DATETIME
+                    earned_at DATETIME,
+                    UNIQUE KEY user_badge_unique (user_id, badge_name),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -835,7 +863,10 @@ def init_db_tables():
                     id INT AUTO_INCREMENT PRIMARY KEY,
                     user_id INT NOT NULL,
                     badge_id INT NOT NULL,
-                    awarded_at DATETIME
+                    awarded_at DATETIME,
+                    UNIQUE KEY user_cbadge_unique (user_id, badge_id),
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                    FOREIGN KEY (badge_id) REFERENCES custom_badges(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -843,7 +874,8 @@ def init_db_tables():
                     id INT AUTO_INCREMENT PRIMARY KEY,
                     user_id INT NOT NULL,
                     message TEXT NOT NULL,
-                    sent_at DATETIME
+                    sent_at DATETIME,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
             cursor.execute("""
@@ -856,7 +888,8 @@ def init_db_tables():
                     topic VARCHAR(100),
                     diff VARCHAR(50),
                     platform VARCHAR(50),
-                    created_at DATETIME
+                    created_at DATETIME,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
             """)
 
@@ -970,35 +1003,30 @@ def init_db_tables():
             except Exception:
                 pass
 
-        # Ensure high-scale indexes exist across all hot lookup columns
-        index_ddls = [
-            "CREATE INDEX IF NOT EXISTS idx_users_slug ON users (slug)",
-            "CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)",
-            "CREATE INDEX IF NOT EXISTS idx_users_google_sub ON users (google_sub)",
-            "CREATE INDEX IF NOT EXISTS idx_users_score ON users (unified_score DESC, id ASC)",
-            "CREATE INDEX IF NOT EXISTS idx_cp_user ON coding_profiles (user_id)",
-            "CREATE INDEX IF NOT EXISTS idx_cp_username ON coding_profiles (username)",
-            "CREATE INDEX IF NOT EXISTS idx_proj_user ON projects (user_id)",
-            "CREATE INDEX IF NOT EXISTS idx_badges_user ON badges (user_id)",
-            "CREATE INDEX IF NOT EXISTS idx_badges_user_name ON badges (user_id, badge_name)",
-            "CREATE INDEX IF NOT EXISTS idx_solved_user ON user_solved_problems (user_id)",
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_solved_user_prob ON user_solved_problems (user_id, problem_id)",
-            "CREATE INDEX IF NOT EXISTS idx_2fa_token ON email_login_verifications (token_hash)",
-            "CREATE INDEX IF NOT EXISTS idx_2fa_user_used ON email_login_verifications (user_id, used, expires_at)",
-            "CREATE INDEX IF NOT EXISTS idx_logs_user_time ON sync_logs (user_id, created_at DESC)",
-            "CREATE INDEX IF NOT EXISTS idx_nudges_user ON nudges (user_id)",
+        # ACID Consistency: sweep orphan child records before applying unique/FK rules
+        orphan_tables = [
+            "email_login_verifications", "coding_profiles", "sync_logs",
+            "projects", "badges", "user_custom_badges", "nudges", "user_solved_problems"
         ]
-        for ddl in index_ddls:
+        for o_tbl in orphan_tables:
             try:
-                cursor.execute(ddl)
+                cursor.execute(f"DELETE FROM {o_tbl} WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = {o_tbl}.user_id)")
                 conn.commit()
             except Exception:
                 try:
                     conn.rollback()
                 except Exception:
                     pass
+        try:
+            cursor.execute("DELETE FROM user_custom_badges WHERE NOT EXISTS (SELECT 1 FROM custom_badges cb WHERE cb.id = user_custom_badges.badge_id)")
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
 
-        # Backfill missing slugs only for unpopulated rows (safe bounded batches)
+        # Backfill missing slugs only for unpopulated rows & deduplicate non-empty slugs
         try:
             ph = "?" if is_sqlite else "%s"
             cursor.execute("SELECT id, name, email FROM users WHERE slug IS NULL OR slug = '' LIMIT 500")
@@ -1016,6 +1044,174 @@ def init_db_tables():
                 conn.rollback()
             except Exception:
                 pass
+
+        try:
+            ph = "?" if is_sqlite else "%s"
+            cursor.execute("SELECT id, slug FROM users WHERE slug IS NOT NULL AND slug != '' ORDER BY unified_score DESC, id ASC")
+            seen_slugs = set()
+            for r in (cursor.fetchall() or []):
+                uid_r = r[0] if isinstance(r, tuple) else r["id"]
+                sl_r = (r[1] if isinstance(r, tuple) else r["slug"]).lower()
+                if sl_r in seen_slugs:
+                    new_sl = f"{sl_r[:125]}{uid_r}"
+                    cursor.execute(f"UPDATE users SET slug = {ph} WHERE id = {ph}", (new_sl, uid_r))
+                    seen_slugs.add(new_sl)
+                else:
+                    seen_slugs.add(sl_r)
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+
+        # Deduplicate badge pairs before enforcing UNIQUE index on (user_id, badge_name) and (user_id, badge_id)
+        for dedup_sql in [
+            "DELETE FROM badges WHERE id NOT IN (SELECT keep_id FROM (SELECT MAX(id) AS keep_id FROM badges GROUP BY user_id, badge_name) tmp)",
+            "DELETE FROM user_custom_badges WHERE id NOT IN (SELECT keep_id FROM (SELECT MAX(id) AS keep_id FROM user_custom_badges GROUP BY user_id, badge_id) tmp)",
+        ]:
+            try:
+                cursor.execute(dedup_sql)
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+
+        # Upgrade non-unique legacy indexes cleanly to UNIQUE indexes where applicable
+        if is_sqlite:
+            for idx_name, tbl_name in [("idx_badges_user_name", "badges"), ("idx_users_slug", "users")]:
+                try:
+                    cursor.execute(f"PRAGMA index_list({tbl_name})")
+                    for idx_row in (cursor.fetchall() or []):
+                        i_name = idx_row[1] if isinstance(idx_row, tuple) else idx_row["name"]
+                        i_uniq = idx_row[2] if isinstance(idx_row, tuple) else idx_row["unique"]
+                        if i_name == idx_name and not i_uniq:
+                            cursor.execute(f"DROP INDEX IF EXISTS {idx_name}")
+                            conn.commit()
+                            break
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+
+        # Ensure high-scale + ACID integrity indexes exist across all hot lookup columns
+        slug_unique_ddl = (
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_slug ON users (slug) WHERE slug IS NOT NULL AND slug != ''"
+            if (is_sqlite or DB_MODE == "postgres")
+            else "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_slug ON users (slug)"
+        )
+        index_ddls = [
+            slug_unique_ddl,
+            "CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)",
+            "CREATE INDEX IF NOT EXISTS idx_users_google_sub ON users (google_sub)",
+            "CREATE INDEX IF NOT EXISTS idx_users_score ON users (unified_score DESC, id ASC)",
+            "CREATE INDEX IF NOT EXISTS idx_cp_user ON coding_profiles (user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_cp_username ON coding_profiles (username)",
+            "CREATE INDEX IF NOT EXISTS idx_proj_user ON projects (user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_badges_user ON badges (user_id)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_badges_user_name ON badges (user_id, badge_name)",
+            "CREATE INDEX IF NOT EXISTS idx_solved_user ON user_solved_problems (user_id)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_solved_user_prob ON user_solved_problems (user_id, problem_id)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_user_custom_badge_uniq ON user_custom_badges (user_id, badge_id)",
+            "CREATE INDEX IF NOT EXISTS idx_2fa_token ON email_login_verifications (token_hash)",
+            "CREATE INDEX IF NOT EXISTS idx_2fa_user_used ON email_login_verifications (user_id, used, expires_at)",
+            "CREATE INDEX IF NOT EXISTS idx_logs_user_time ON sync_logs (user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_nudges_user ON nudges (user_id)",
+        ]
+        for ddl in index_ddls:
+            try:
+                cursor.execute(ddl)
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+
+        # Enforce referential integrity & ON DELETE CASCADE on pre-existing legacy SQLite / PG / MySQL tables
+        if is_sqlite:
+            for o_tbl in orphan_tables:
+                try:
+                    cursor.execute(f"PRAGMA foreign_key_list({o_tbl})")
+                    fks = cursor.fetchall() or []
+                    if not fks:
+                        cursor.execute(f"""
+                            CREATE TRIGGER IF NOT EXISTS fk_ins_{o_tbl}_user
+                            BEFORE INSERT ON {o_tbl}
+                            FOR EACH ROW
+                            BEGIN
+                                SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed')
+                                WHERE (SELECT id FROM users WHERE id = NEW.user_id) IS NULL;
+                            END;
+                        """)
+                        cursor.execute(f"""
+                            CREATE TRIGGER IF NOT EXISTS fk_del_users_{o_tbl}
+                            AFTER DELETE ON users
+                            FOR EACH ROW
+                            BEGIN
+                                DELETE FROM {o_tbl} WHERE user_id = OLD.id;
+                            END;
+                        """)
+                        conn.commit()
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+            try:
+                cursor.execute("PRAGMA foreign_key_list(user_custom_badges)")
+                uc_fks = cursor.fetchall() or []
+                if len(uc_fks) < 2:
+                    cursor.execute("""
+                        CREATE TRIGGER IF NOT EXISTS fk_ins_user_custom_badges_badge
+                        BEFORE INSERT ON user_custom_badges
+                        FOR EACH ROW
+                        BEGIN
+                            SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed')
+                            WHERE (SELECT id FROM custom_badges WHERE id = NEW.badge_id) IS NULL;
+                        END;
+                    """)
+                    cursor.execute("""
+                        CREATE TRIGGER IF NOT EXISTS fk_del_custom_badges_uc
+                        AFTER DELETE ON custom_badges
+                        FOR EACH ROW
+                        BEGIN
+                            DELETE FROM user_custom_badges WHERE badge_id = OLD.id;
+                        END;
+                    """)
+                    conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+        elif DB_MODE == "postgres":
+            for o_tbl in orphan_tables:
+                try:
+                    cursor.execute(
+                        f"ALTER TABLE {o_tbl} ADD CONSTRAINT fk_{o_tbl}_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE"
+                    )
+                    conn.commit()
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+        elif DB_MODE == "mysql":
+            for o_tbl in orphan_tables:
+                try:
+                    cursor.execute(
+                        f"ALTER TABLE {o_tbl} ADD CONSTRAINT fk_{o_tbl}_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE"
+                    )
+                    conn.commit()
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
 
     except Exception as e:
         print(f"Notice: DB initialization step: {e}")
@@ -1039,8 +1235,158 @@ DEFAULT_PLATFORMS = [
 
 
 
+def _convert_sql_for_dialect(sql, is_sqlite, is_pg):
+    """Translate parameterized placeholders and MySQL UPSERT clauses for SQLite/PostgreSQL."""
+    sql_conv = sql
+    if is_sqlite:
+        sql_conv = sql.replace("%s", "?")
+        if "ON DUPLICATE KEY UPDATE" in sql_conv:
+            sql_conv = sql_conv.replace(
+                "ON DUPLICATE KEY UPDATE\n                username = VALUES(username),\n                problems_solved = VALUES(problems_solved),\n                rating = VALUES(rating),\n                solved_label = VALUES(solved_label),\n                connected = TRUE,\n                last_synced = VALUES(last_synced)",
+                "ON CONFLICT(user_id, platform) DO UPDATE SET username=excluded.username, problems_solved=excluded.problems_solved, rating=excluded.rating, solved_label=excluded.solved_label, connected=1, last_synced=excluded.last_synced"
+            ).replace(
+                "ON DUPLICATE KEY UPDATE username = VALUES(username), problems_solved = VALUES(problems_solved), rating = VALUES(rating), solved_label = VALUES(solved_label), connected = TRUE, last_synced = VALUES(last_synced)",
+                "ON CONFLICT(user_id, platform) DO UPDATE SET username=excluded.username, problems_solved=excluded.problems_solved, rating=excluded.rating, solved_label=excluded.solved_label, connected=1, last_synced=excluded.last_synced"
+            ).replace(
+                "ON DUPLICATE KEY UPDATE problem_id=VALUES(problem_id)",
+                "ON CONFLICT(user_id, problem_id) DO UPDATE SET problem_id=excluded.problem_id"
+            ).replace(
+                "ON DUPLICATE KEY UPDATE title=VALUES(title), num=VALUES(num), topic=VALUES(topic), diff=VALUES(diff)",
+                "ON CONFLICT(user_id, problem_id) DO UPDATE SET title=excluded.title, num=excluded.num, topic=excluded.topic, diff=excluded.diff"
+            ).replace(
+                "ON DUPLICATE KEY UPDATE badge_name=VALUES(badge_name)",
+                "ON CONFLICT(user_id, badge_name) DO NOTHING"
+            )
+    elif is_pg:
+        if "ON DUPLICATE KEY UPDATE" in sql_conv:
+            sql_conv = sql_conv.replace(
+                "ON DUPLICATE KEY UPDATE\n                username = VALUES(username),\n                problems_solved = VALUES(problems_solved),\n                rating = VALUES(rating),\n                solved_label = VALUES(solved_label),\n                connected = TRUE,\n                last_synced = VALUES(last_synced)",
+                "ON CONFLICT(user_id, platform) DO UPDATE SET username=EXCLUDED.username, problems_solved=EXCLUDED.problems_solved, rating=EXCLUDED.rating, solved_label=EXCLUDED.solved_label, connected=TRUE, last_synced=EXCLUDED.last_synced"
+            ).replace(
+                "ON DUPLICATE KEY UPDATE username = VALUES(username), problems_solved = VALUES(problems_solved), rating = VALUES(rating), solved_label = VALUES(solved_label), connected = TRUE, last_synced = VALUES(last_synced)",
+                "ON CONFLICT(user_id, platform) DO UPDATE SET username=EXCLUDED.username, problems_solved=EXCLUDED.problems_solved, rating=EXCLUDED.rating, solved_label=EXCLUDED.solved_label, connected=TRUE, last_synced=EXCLUDED.last_synced"
+            ).replace(
+                "ON DUPLICATE KEY UPDATE problem_id=VALUES(problem_id)",
+                "ON CONFLICT(user_id, problem_id) DO NOTHING"
+            ).replace(
+                "ON DUPLICATE KEY UPDATE title=VALUES(title), num=VALUES(num), topic=VALUES(topic), diff=VALUES(diff)",
+                "ON CONFLICT(user_id, problem_id) DO UPDATE SET title=EXCLUDED.title, num=EXCLUDED.num, topic=EXCLUDED.topic, diff=EXCLUDED.diff"
+            ).replace(
+                "ON DUPLICATE KEY UPDATE badge_name=VALUES(badge_name)",
+                "ON CONFLICT(user_id, badge_name) DO NOTHING"
+            )
+    return sql_conv
+
+
+class _TxHelper:
+    """Scoped transaction accessor bound to an active db_transaction()."""
+
+    def __init__(self, tx_state):
+        self._tx = tx_state
+
+    def execute(self, sql, params=()):
+        return db_query(sql, params, commit=True)
+
+    def fetchone(self, sql, params=()):
+        return db_query(sql, params, fetchone=True)
+
+    def fetchall(self, sql, params=()):
+        return db_query(sql, params, fetchall=True)
+
+    def lock_user_row(self, user_id):
+        """Acquire exclusive row lock (PG/MySQL FOR UPDATE) or SQLite IMMEDIATE write lock on users row."""
+        cols = "id, name, email, password_hash, two_factor_enabled, two_factor_method, two_factor_secret, security_pin_hash, backup_codes_hash"
+        if self._tx["is_sqlite"]:
+            return self.fetchone(f"SELECT {cols} FROM users WHERE id = %s LIMIT 1", (user_id,))
+        return self.fetchone(f"SELECT {cols} FROM users WHERE id = %s FOR UPDATE", (user_id,))
+
+
+@contextmanager
+def db_transaction(write=True):
+    """Execute multi-step DB operations atomically inside one shared ACID transaction."""
+    existing_tx = getattr(_TX_LOCAL, "tx", None)
+    if existing_tx is not None:
+        existing_tx["depth"] += 1
+        try:
+            yield existing_tx["helper"]
+        finally:
+            existing_tx["depth"] -= 1
+        return
+
+    conn, is_sqlite = get_db_connection()
+    is_pg = (DB_MODE == "postgres")
+    broken_conn = False
+    try:
+        if is_sqlite:
+            if write and not getattr(conn, "in_transaction", False):
+                conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.cursor()
+        elif is_pg and PSYCOPG2_OK:
+            cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        else:
+            if not getattr(conn, "in_transaction", False):
+                try:
+                    conn.start_transaction()
+                except Exception:
+                    pass
+            cursor = conn.cursor(dictionary=True)
+
+        tx_state = {
+            "conn": conn,
+            "cursor": cursor,
+            "is_sqlite": is_sqlite,
+            "is_pg": is_pg,
+            "depth": 1,
+        }
+        helper = _TxHelper(tx_state)
+        tx_state["helper"] = helper
+        _TX_LOCAL.tx = tx_state
+        try:
+            yield helper
+            conn.commit()
+        except Exception as e:
+            if PSYCOPG2_OK and isinstance(e, (psycopg2.OperationalError, psycopg2.InterfaceError)):
+                broken_conn = True
+            try:
+                conn.rollback()
+            except Exception:
+                broken_conn = True
+            raise
+        finally:
+            _TX_LOCAL.tx = None
+    finally:
+        release_db_connection(conn, broken=broken_conn)
+
+
 def db_query(sql, params=(), fetchone=False, fetchall=False, commit=False):
-    """Unified DB executor supporting pooled PostgreSQL, MySQL, and WAL SQLite."""
+    """Unified DB executor joining active db_transaction() or running single atomic query."""
+    active_tx = getattr(_TX_LOCAL, "tx", None)
+    if active_tx is not None:
+        cursor = active_tx["cursor"]
+        is_sqlite = active_tx["is_sqlite"]
+        is_pg = active_tx["is_pg"]
+        sql_conv = _convert_sql_for_dialect(sql, is_sqlite, is_pg)
+        cursor.execute(sql_conv, params)
+        if commit:
+            if is_pg:
+                if getattr(cursor, "description", None):
+                    row = cursor.fetchone()
+                    return dict(row).get("id", True) if row else True
+                return True
+            last_id = getattr(cursor, "lastrowid", None)
+            return last_id if last_id else True
+        if fetchone:
+            row = cursor.fetchone()
+            if row:
+                return dict(row) if (is_sqlite or is_pg) else row
+            return None
+        if fetchall:
+            rows = cursor.fetchall()
+            if is_sqlite or is_pg:
+                return [dict(r) for r in rows]
+            return rows
+        return True
+
     conn = None
     broken_conn = False
     try:
@@ -1053,39 +1399,7 @@ def db_query(sql, params=(), fetchone=False, fetchall=False, commit=False):
         else:
             cursor = conn.cursor(dictionary=True)
 
-        sql_conv = sql
-        if is_sqlite:
-            sql_conv = sql.replace("%s", "?")
-            if "ON DUPLICATE KEY UPDATE" in sql_conv:
-                sql_conv = sql_conv.replace(
-                    "ON DUPLICATE KEY UPDATE\n                username = VALUES(username),\n                problems_solved = VALUES(problems_solved),\n                rating = VALUES(rating),\n                solved_label = VALUES(solved_label),\n                connected = TRUE,\n                last_synced = VALUES(last_synced)",
-                    "ON CONFLICT(user_id, platform) DO UPDATE SET username=excluded.username, problems_solved=excluded.problems_solved, rating=excluded.rating, solved_label=excluded.solved_label, connected=1, last_synced=excluded.last_synced"
-                ).replace(
-                    "ON DUPLICATE KEY UPDATE username = VALUES(username), problems_solved = VALUES(problems_solved), rating = VALUES(rating), solved_label = VALUES(solved_label), connected = TRUE, last_synced = VALUES(last_synced)",
-                    "ON CONFLICT(user_id, platform) DO UPDATE SET username=excluded.username, problems_solved=excluded.problems_solved, rating=excluded.rating, solved_label=excluded.solved_label, connected=1, last_synced=excluded.last_synced"
-                ).replace(
-                    "ON DUPLICATE KEY UPDATE problem_id=VALUES(problem_id)",
-                    "ON CONFLICT(user_id, problem_id) DO UPDATE SET problem_id=excluded.problem_id"
-                ).replace(
-                    "ON DUPLICATE KEY UPDATE title=VALUES(title), num=VALUES(num), topic=VALUES(topic), diff=VALUES(diff)",
-                    "ON CONFLICT(user_id, problem_id) DO UPDATE SET title=excluded.title, num=excluded.num, topic=excluded.topic, diff=excluded.diff"
-                )
-        elif is_pg:
-            if "ON DUPLICATE KEY UPDATE" in sql_conv:
-                sql_conv = sql_conv.replace(
-                    "ON DUPLICATE KEY UPDATE\n                username = VALUES(username),\n                problems_solved = VALUES(problems_solved),\n                rating = VALUES(rating),\n                solved_label = VALUES(solved_label),\n                connected = TRUE,\n                last_synced = VALUES(last_synced)",
-                    "ON CONFLICT(user_id, platform) DO UPDATE SET username=EXCLUDED.username, problems_solved=EXCLUDED.problems_solved, rating=EXCLUDED.rating, solved_label=EXCLUDED.solved_label, connected=TRUE, last_synced=EXCLUDED.last_synced"
-                ).replace(
-                    "ON DUPLICATE KEY UPDATE username = VALUES(username), problems_solved = VALUES(problems_solved), rating = VALUES(rating), solved_label = VALUES(solved_label), connected = TRUE, last_synced = VALUES(last_synced)",
-                    "ON CONFLICT(user_id, platform) DO UPDATE SET username=EXCLUDED.username, problems_solved=EXCLUDED.problems_solved, rating=EXCLUDED.rating, solved_label=EXCLUDED.solved_label, connected=TRUE, last_synced=EXCLUDED.last_synced"
-                ).replace(
-                    "ON DUPLICATE KEY UPDATE problem_id=VALUES(problem_id)",
-                    "ON CONFLICT(user_id, problem_id) DO NOTHING"
-                ).replace(
-                    "ON DUPLICATE KEY UPDATE title=VALUES(title), num=VALUES(num), topic=VALUES(topic), diff=VALUES(diff)",
-                    "ON CONFLICT(user_id, problem_id) DO UPDATE SET title=EXCLUDED.title, num=EXCLUDED.num, topic=EXCLUDED.topic, diff=EXCLUDED.diff"
-                )
-
+        sql_conv = _convert_sql_for_dialect(sql, is_sqlite, is_pg)
         cursor.execute(sql_conv, params)
 
         if commit:
@@ -1200,54 +1514,61 @@ def get_user_sync_logs(user_id):
 
 
 def refresh_user_aggregate_score(user_id):
-    """Recompute and persist pre-aggregated total_solved & unified_score for O(log N) leaderboards."""
+    """Recompute and persist pre-aggregated total_solved & unified_score atomically."""
     if not user_id:
         return 0, 0
-    solved_row = db_query(
-        "SELECT COALESCE(SUM(problems_solved), 0) AS s FROM coding_profiles WHERE user_id = %s AND connected = TRUE",
-        (user_id,),
-        fetchone=True
-    ) or {}
-    proj_row = db_query(
-        "SELECT COUNT(*) AS c FROM projects WHERE user_id = %s",
-        (user_id,),
-        fetchone=True
-    ) or {}
-    total_solved = int(solved_row.get("s") or 0)
-    proj_cnt = int(proj_row.get("c") or 0)
-    score = total_solved * 2 + proj_cnt * 150
-    db_query(
-        "UPDATE users SET total_solved = %s, unified_score = %s WHERE id = %s",
-        (total_solved, score, user_id),
-        commit=True
-    )
-    sync_redis_leaderboard_user(user_id, score)
-    cache_delete("leaderboard:top50")
+    with db_transaction() as tx:
+        solved_row = tx.fetchone(
+            "SELECT COALESCE(SUM(problems_solved), 0) AS s FROM coding_profiles WHERE user_id = %s AND connected = TRUE",
+            (user_id,)
+        ) or {}
+        proj_row = tx.fetchone(
+            "SELECT COUNT(*) AS c FROM projects WHERE user_id = %s",
+            (user_id,)
+        ) or {}
+        total_solved = int(solved_row.get("s") or 0)
+        proj_cnt = int(proj_row.get("c") or 0)
+        score = total_solved * 2 + proj_cnt * 150
+        tx.execute(
+            "UPDATE users SET total_solved = %s, unified_score = %s WHERE id = %s",
+            (total_solved, score, user_id)
+        )
+    if getattr(_TX_LOCAL, "tx", None) is None:
+        sync_redis_leaderboard_user(user_id, score)
+        cache_delete("leaderboard:top50")
     return total_solved, score
 
 
 def save_user_coding_profile(user_id, platform, username, rating, solved_count, solved_label):
-    """UPSERT a user's coding profile into MySQL, Postgres, or SQLite while preserving existing solved stats."""
+    """Atomically UPSERT a user's coding profile and recalculate unified score."""
     plat_clean = (platform or "").lower()
-    existing = db_query("SELECT problems_solved, rating, solved_label FROM coding_profiles WHERE user_id = %s AND LOWER(platform) = %s", (user_id, plat_clean), fetchone=True)
-    if existing:
-        ex_solved = existing.get("problems_solved") or 0
-        ex_rating = existing.get("rating") or ""
-        ex_label = existing.get("solved_label") or ""
-        if (solved_count is None or solved_count == 0) and ex_solved > 0:
-            solved_count = ex_solved
-        if (not rating or rating == "Connected") and ex_rating and ex_rating != "Connected":
-            rating = ex_rating
-        if (not solved_label or solved_label == "Connected") and ex_label and ex_label != "Connected":
-            solved_label = ex_label
+    with db_transaction() as tx:
+        existing = tx.fetchone(
+            "SELECT problems_solved, rating, solved_label FROM coding_profiles WHERE user_id = %s AND LOWER(platform) = %s",
+            (user_id, plat_clean)
+        )
+        if existing:
+            ex_solved = existing.get("problems_solved") or 0
+            ex_rating = existing.get("rating") or ""
+            ex_label = existing.get("solved_label") or ""
+            if (solved_count is None or solved_count == 0) and ex_solved > 0:
+                solved_count = ex_solved
+            if (not rating or rating == "Connected") and ex_rating and ex_rating != "Connected":
+                rating = ex_rating
+            if (not solved_label or solved_label == "Connected") and ex_label and ex_label != "Connected":
+                solved_label = ex_label
 
-    query = """
-        INSERT INTO coding_profiles (user_id, platform, username, problems_solved, rating, solved_label, connected, last_synced)
-        VALUES (%s, %s, %s, %s, %s, %s, TRUE, %s)
-        ON DUPLICATE KEY UPDATE username = VALUES(username), problems_solved = VALUES(problems_solved), rating = VALUES(rating), solved_label = VALUES(solved_label), connected = TRUE, last_synced = VALUES(last_synced)
-    """
-    db_query(query, (user_id, plat_clean, username, solved_count or 0, rating or "Connected", solved_label or "Connected", datetime.utcnow()), commit=True)
-    refresh_user_aggregate_score(user_id)
+        query = """
+            INSERT INTO coding_profiles (user_id, platform, username, problems_solved, rating, solved_label, connected, last_synced)
+            VALUES (%s, %s, %s, %s, %s, %s, TRUE, %s)
+            ON DUPLICATE KEY UPDATE username = VALUES(username), problems_solved = VALUES(problems_solved), rating = VALUES(rating), solved_label = VALUES(solved_label), connected = TRUE, last_synced = VALUES(last_synced)
+        """
+        tx.execute(query, (user_id, plat_clean, username, max(0, int(solved_count or 0)), rating or "Connected", solved_label or "Connected", datetime.utcnow()))
+        _, new_score = refresh_user_aggregate_score(user_id)
+
+    if getattr(_TX_LOCAL, "tx", None) is None:
+        sync_redis_leaderboard_user(user_id, new_score)
+        cache_delete("leaderboard:top50")
 
     # Sync to backup state as well (SQLite only)
     if DB_MODE == "sqlite":
@@ -1256,7 +1577,7 @@ def save_user_coding_profile(user_id, platform, username, rating, solved_count, 
             backup_user_state(
                 u_row["email"],
                 handle_dict={plat_clean: username},
-                platform_stats={plat_clean: {"solved": solved_count or 0, "rating": rating or "Connected", "label": solved_label or "Connected"}}
+                platform_stats={plat_clean: {"solved": max(0, int(solved_count or 0)), "rating": rating or "Connected", "label": solved_label or "Connected"}}
             )
 
 
@@ -1468,19 +1789,21 @@ def get_user_projects(user_id):
 
 
 def save_user_project(user_id, title, description, tags, repo_url, demo_url, stars=1, forks=0):
-    """Save new project to DB."""
+    """Save new project and update aggregate score atomically."""
     tags_str = ",".join(tags) if isinstance(tags, list) else str(tags)
     query = """
         INSERT INTO projects (user_id, title, description, stars, forks, tags, repo_url, demo_url, created_at)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
-    res = db_query(
-        query,
-        (user_id, title[:200], description, int(stars or 0), int(forks or 0), tags_str[:255], (repo_url or "")[:255], (demo_url or "")[:255], datetime.utcnow()),
-        commit=True
-    )
-    if res:
-        refresh_user_aggregate_score(user_id)
+    with db_transaction() as tx:
+        res = tx.execute(
+            query,
+            (user_id, title[:200], description, int(stars or 0), int(forks or 0), tags_str[:255], (repo_url or "")[:255], (demo_url or "")[:255], datetime.utcnow())
+        )
+        _, new_score = refresh_user_aggregate_score(user_id)
+    if getattr(_TX_LOCAL, "tx", None) is None:
+        sync_redis_leaderboard_user(user_id, new_score)
+        cache_delete("leaderboard:top50")
     return res
 
 
@@ -1631,22 +1954,29 @@ def sync_github_projects_for_user(user_id, force=False, limit=6):
         return 0
 
     imported = 0
-    for r in repos[:limit]:
-        if insert_github_repo_project(user_id, r):
-            imported += 1
-
+    with db_transaction() as tx:
+        for r in repos[:limit]:
+            if insert_github_repo_project(user_id, r):
+                imported += 1
+        if imported > 0:
+            tx.execute("UPDATE users SET projects_cleared = 0 WHERE id = %s", (user_id,))
+            check_and_award_badges(user_id)
+            _, new_score = refresh_user_aggregate_score(user_id)
     if imported > 0:
-        db_query("UPDATE users SET projects_cleared = 0 WHERE id = %s", (user_id,), commit=True)
-        check_and_award_badges(user_id)
+        sync_redis_leaderboard_user(user_id, new_score)
+        cache_delete("leaderboard:top50")
         dump_full_database_to_backup()
     return imported
 
 
 def delete_user_project(user_id, project_id):
-    """Delete a project from DB."""
-    res = db_query("DELETE FROM projects WHERE id = %s AND user_id = %s", (project_id, user_id), commit=True)
-    if res:
-        refresh_user_aggregate_score(user_id)
+    """Delete a project and recompute aggregate score atomically."""
+    with db_transaction() as tx:
+        res = tx.execute("DELETE FROM projects WHERE id = %s AND user_id = %s", (project_id, user_id))
+        _, new_score = refresh_user_aggregate_score(user_id)
+    if res and getattr(_TX_LOCAL, "tx", None) is None:
+        sync_redis_leaderboard_user(user_id, new_score)
+        cache_delete("leaderboard:top50")
     return bool(res)
 
 
@@ -1837,19 +2167,19 @@ def _sync_external_badges_bg(user_id, hr_handle, lc_handle):
                     if b_name not in BADGE_REGISTRY:
                         BADGE_REGISTRY[b_name] = {"desc": lb.get("desc", "Official LeetCode Badge"), "icon": _clean_badge_icon(lb.get("icon"), "★")}
         if discovered:
-            existing_rows = db_query("SELECT badge_name FROM badges WHERE user_id = %s", (user_id,), fetchall=True) or []
-            existing_names = {_clean_badge_name(r.get("badge_name")) for r in existing_rows}
             now_dt = datetime.utcnow()
-            for b_name in dict.fromkeys(discovered):
-                if b_name not in existing_names:
-                    db_query("INSERT INTO badges (user_id, badge_name, earned_at) VALUES (%s, %s, %s)", (user_id, b_name, now_dt), commit=True)
-                    existing_names.add(b_name)
+            with db_transaction() as tx:
+                for b_name in dict.fromkeys(discovered):
+                    tx.execute(
+                        "INSERT INTO badges (user_id, badge_name, earned_at) VALUES (%s, %s, %s) ON DUPLICATE KEY UPDATE badge_name=VALUES(badge_name)",
+                        (user_id, b_name, now_dt)
+                    )
     except Exception as err:
         print(f"Notice syncing external badges for user {user_id}: {err}")
 
 
 def check_and_award_badges(user_id):
-    """Evaluate local milestone badges synchronously and schedule throttled external badge sync."""
+    """Evaluate local milestone badges atomically and schedule throttled external badge sync."""
     projects = get_user_projects(user_id)
     profiles = get_user_coding_profiles(user_id)
     connected = [p for p in profiles if p.get("connected")]
@@ -1879,13 +2209,14 @@ def check_and_award_badges(user_id):
     if streak_days >= 50:
         badges_to_award.append("50-Day Streak ★")
 
-    existing_rows = db_query("SELECT badge_name FROM badges WHERE user_id = %s", (user_id,), fetchall=True) or []
-    existing_names = {r.get("badge_name") for r in existing_rows}
-    now_dt = datetime.utcnow()
-    for badge_name in badges_to_award:
-        if badge_name not in existing_names:
-            db_query("INSERT INTO badges (user_id, badge_name, earned_at) VALUES (%s, %s, %s)", (user_id, badge_name, now_dt), commit=True)
-            existing_names.add(badge_name)
+    if badges_to_award:
+        now_dt = datetime.utcnow()
+        with db_transaction() as tx:
+            for badge_name in badges_to_award:
+                tx.execute(
+                    "INSERT INTO badges (user_id, badge_name, earned_at) VALUES (%s, %s, %s) ON DUPLICATE KEY UPDATE badge_name=VALUES(badge_name)",
+                    (user_id, badge_name, now_dt)
+                )
 
     hr_profile = next((p for p in connected if p.get("key") in ["hackerrank", "hr"]), None)
     hr_handle = (hr_profile.get("raw_handle") or hr_profile.get("handle") or "").lstrip("@") if hr_profile else ""
@@ -2037,21 +2368,25 @@ def signup():
             flash("Password must be at least 6 characters.", "error")
             return render_template("signup.html")
 
-        existing = db_query("SELECT id FROM users WHERE LOWER(email) = %s LIMIT 1", (email,), fetchone=True)
-        if existing:
-            flash("An account with this email already exists.", "error")
-            return render_template("signup.html")
-
         college = request.form.get("college", "").strip() or "IMS Engineering College"
         location = request.form.get("location", "").strip() or "Delhi NCR, India"
-        user_slug = generate_unique_slug(name, email)
-
         password_hash = generate_password_hash(password.strip())
-        inserted = db_query(
-            "INSERT INTO users (name, email, password_hash, college, location, two_factor_enabled, two_factor_method, slug, total_solved, unified_score, created_at) VALUES (%s, %s, %s, %s, %s, 1, 'email', %s, 0, 0, %s)",
-            (name, email, password_hash, college, location, user_slug, datetime.utcnow()),
-            commit=True
-        )
+
+        inserted = False
+        try:
+            with db_transaction() as tx:
+                existing = tx.fetchone("SELECT id FROM users WHERE LOWER(email) = %s LIMIT 1", (email,))
+                if existing:
+                    flash("An account with this email already exists.", "error")
+                    return render_template("signup.html")
+                user_slug = generate_unique_slug(name, email)
+                inserted = tx.execute(
+                    "INSERT INTO users (name, email, password_hash, college, location, two_factor_enabled, two_factor_method, slug, total_solved, unified_score, created_at) VALUES (%s, %s, %s, %s, %s, 1, 'email', %s, 0, 0, %s)",
+                    (name, email, password_hash, college, location, user_slug, datetime.utcnow())
+                )
+        except Exception:
+            inserted = False
+
         if not inserted:
             flash("An account with this email already exists or could not be saved. Please try logging in.", "error")
             return render_template("signup.html")
@@ -2279,33 +2614,37 @@ def google_callback():
             flash(f"Signed in Google email ({g_email}) does not match your account email ({curr_user.get('email')}).", "error")
             return redirect(url_for("user_profile") + "#security-2fa")
 
-    # Find or create account matching verified Google email
-    users = db_query("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 1", (g_email,), fetchall=True) or []
-    if not users and DB_MODE == "sqlite":
-        restore_persistent_state_to_db()
-        users = db_query("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 1", (g_email,), fetchall=True) or []
+    # Find or create account + finish pending 2FA atomically in one transaction
+    created_new = False
+    with db_transaction() as tx:
+        users = tx.fetchall("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 1", (g_email,)) or []
+        if not users and DB_MODE == "sqlite":
+            restore_persistent_state_to_db()
+            users = tx.fetchall("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 1", (g_email,)) or []
 
-    if not users:
-        g_slug = generate_unique_slug(g_name, g_email)
-        db_query(
-            "INSERT INTO users (name, email, password_hash, college, location, two_factor_enabled, two_factor_method, google_sub, slug, total_solved, unified_score, created_at) VALUES (%s, %s, '', 'IMS Engineering College', 'Delhi NCR, India', 1, 'email', %s, %s, 0, 0, %s)",
-            (g_name, g_email, g_sub, g_slug, datetime.utcnow()),
-            commit=True
-        )
+        if not users:
+            g_slug = generate_unique_slug(g_name, g_email)
+            tx.execute(
+                "INSERT INTO users (name, email, password_hash, college, location, two_factor_enabled, two_factor_method, google_sub, slug, total_solved, unified_score, created_at) VALUES (%s, %s, '', 'IMS Engineering College', 'Delhi NCR, India', 1, 'email', %s, %s, 0, 0, %s)",
+                (g_name, g_email, g_sub, g_slug, datetime.utcnow())
+            )
+            users = tx.fetchall("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 1", (g_email,)) or []
+            created_new = True
+        else:
+            tx.execute("UPDATE users SET google_sub = %s WHERE id = %s", (g_sub, users[0]["id"]))
+
+        user = users[0]
+
+        # Complete pending Step 2 password reset or login if came from /verify-2fa
+        verif_id = session.get("pending_email_2fa_id")
+        reset_hash = session.get("pending_reset_password_hash")
+        if verif_id:
+            tx.execute("UPDATE email_login_verifications SET approved = 1, used = 1 WHERE id = %s", (verif_id,))
+        if reset_hash and session.get("pending_email_2fa_uid") == user["id"]:
+            tx.execute("UPDATE users SET password_hash = %s WHERE id = %s", (reset_hash, user["id"]))
+
+    if created_new:
         backup_user_state(g_email, name=g_name)
-        users = db_query("SELECT * FROM users WHERE LOWER(email) = %s LIMIT 1", (g_email,), fetchall=True) or []
-    else:
-        db_query("UPDATE users SET google_sub = %s WHERE id = %s", (g_sub, users[0]["id"]), commit=True)
-
-    user = users[0]
-
-    # Complete pending Step 2 password reset or login if came from /verify-2fa
-    verif_id = session.get("pending_email_2fa_id")
-    reset_hash = session.get("pending_reset_password_hash")
-    if verif_id:
-        db_query("UPDATE email_login_verifications SET approved = 1, used = 1 WHERE id = %s", (verif_id,), commit=True)
-    if reset_hash and session.get("pending_email_2fa_uid") == user["id"]:
-        db_query("UPDATE users SET password_hash = %s WHERE id = %s", (reset_hash, user["id"]), commit=True)
 
     clear_pending_2fa()
     complete_student_login(user)
@@ -2502,38 +2841,41 @@ def get_backup_code_count(user):
 
 
 def verify_and_consume_backup_code(user, raw_code):
-    """Verify a single-use backup code and consume it permanently from users.backup_codes_hash."""
+    """Verify and permanently consume a single-use backup code under exclusive row lock (no double-spend)."""
     norm = re.sub(r"[^A-Z0-9]", "", str(raw_code or "").upper())
-    if len(norm) < 6:
+    if len(norm) < 6 or not user or not user.get("id"):
         return False
-    raw = (user or {}).get("backup_codes_hash") or ""
-    if not raw:
-        return False
-    try:
-        items = json.loads(raw)
-        if not isinstance(items, list):
+
+    with db_transaction() as tx:
+        locked = tx.lock_user_row(user["id"])
+        raw = (locked or {}).get("backup_codes_hash") or ""
+        if not raw:
             return False
-    except Exception:
-        return False
+        try:
+            items = json.loads(raw)
+            if not isinstance(items, list):
+                return False
+        except Exception:
+            return False
 
-    matched_idx = -1
-    for idx, entry in enumerate(items):
-        if "$" not in str(entry):
-            continue
-        salt, stored_digest = str(entry).split("$", 1)
-        cand = hashlib.sha256(f"{salt}:{norm}".encode("utf-8")).hexdigest()
-        if hmac.compare_digest(cand, stored_digest):
-            matched_idx = idx
-            break
+        matched_idx = -1
+        for idx, entry in enumerate(items):
+            if "$" not in str(entry):
+                continue
+            salt, stored_digest = str(entry).split("$", 1)
+            cand = hashlib.sha256(f"{salt}:{norm}".encode("utf-8")).hexdigest()
+            if hmac.compare_digest(cand, stored_digest):
+                matched_idx = idx
+                break
 
-    if matched_idx < 0:
-        return False
+        if matched_idx < 0:
+            return False
 
-    remaining = [val for i, val in enumerate(items) if i != matched_idx]
-    new_json = json.dumps(remaining)
-    db_query("UPDATE users SET backup_codes_hash = %s WHERE id = %s", (new_json, user["id"]), commit=True)
-    user["backup_codes_hash"] = new_json
-    return True
+        remaining = [val for i, val in enumerate(items) if i != matched_idx]
+        new_json = json.dumps(remaining)
+        tx.execute("UPDATE users SET backup_codes_hash = %s WHERE id = %s", (new_json, user["id"]))
+        user["backup_codes_hash"] = new_json
+        return True
 
 
 def _merge_2fa_method_flag(method_str, flag, enabled):
@@ -2638,7 +2980,7 @@ def complete_student_login(user):
 
 
 def create_email_verification_record(user):
-    """Create hashed link token and 6-digit OTP row in email_login_verifications."""
+    """Create hashed link token and 6-digit OTP row atomically in one transaction."""
     now_ts = int(time.time())
     exp_ts = now_ts + 600
     raw_token = secrets.token_urlsafe(32)
@@ -2646,17 +2988,16 @@ def create_email_verification_record(user):
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
     otp_hash = generate_password_hash(otp_code)
 
-    db_query(
-        "DELETE FROM email_login_verifications WHERE user_id = %s AND (used = 1 OR expires_at < %s)",
-        (user["id"], now_ts),
-        commit=True
-    )
-    db_query(
-        "INSERT INTO email_login_verifications (user_id, token_hash, otp_hash, approved, used, attempts, expires_at, created_at) VALUES (%s, %s, %s, 0, 0, 0, %s, %s)",
-        (user["id"], token_hash, otp_hash, exp_ts, now_ts),
-        commit=True
-    )
-    row = db_query("SELECT * FROM email_login_verifications WHERE token_hash = %s", (token_hash,), fetchone=True)
+    with db_transaction() as tx:
+        tx.execute(
+            "DELETE FROM email_login_verifications WHERE user_id = %s AND (used = 1 OR expires_at < %s)",
+            (user["id"], now_ts)
+        )
+        tx.execute(
+            "INSERT INTO email_login_verifications (user_id, token_hash, otp_hash, approved, used, attempts, expires_at, created_at) VALUES (%s, %s, %s, 0, 0, 0, %s, %s)",
+            (user["id"], token_hash, otp_hash, exp_ts, now_ts)
+        )
+        row = tx.fetchone("SELECT * FROM email_login_verifications WHERE token_hash = %s", (token_hash,))
     return row, raw_token, otp_code
 
 
@@ -2826,12 +3167,13 @@ def verify_2fa():
     req_method = (request.form.get("verify_method") if request.method == "POST" else request.args.get("method")) or ""
     active_method = req_method if req_method in allowed_methods else allowed_methods[0]
 
-    # If approved via email link button in another tab/device, finish sign-in immediately
+    # If approved via email link button in another tab/device, complete atomically
     if row.get("approved") and "email" in methods:
-        db_query("UPDATE email_login_verifications SET used = 1 WHERE id = %s", (row["id"],), commit=True)
         reset_hash = session.get("pending_reset_password_hash")
-        if reset_hash:
-            db_query("UPDATE users SET password_hash = %s WHERE id = %s", (reset_hash, user["id"]), commit=True)
+        with db_transaction() as tx:
+            tx.execute("UPDATE email_login_verifications SET used = 1 WHERE id = %s", (row["id"],))
+            if reset_hash:
+                tx.execute("UPDATE users SET password_hash = %s WHERE id = %s", (reset_hash, user["id"]))
         clear_pending_2fa()
         complete_student_login(user)
         flash(f"Verification approved! Welcome back, {user['name']}.", "success")
@@ -2887,34 +3229,55 @@ def verify_2fa():
         raw_input = (request.form.get("code") or "").strip()
         raw_digits = re.sub(r"[^0-9]", "", raw_input)
 
-        if active_method == "backup":
-            if len(re.sub(r"[^A-Za-z0-9]", "", raw_input)) < 6:
-                flash("Please enter your 8-character backup recovery code.", "error")
-                return _render_2fa(active_method)
-            verified_ok = verify_and_consume_backup_code(user, raw_input)
-        elif active_method == "totp":
-            if len(raw_digits) != 6:
-                flash("Please enter the 6-digit code shown in your Authenticator app.", "error")
-                return _render_2fa(active_method)
-            verified_ok = verify_totp_code(user.get("two_factor_secret"), raw_digits)
-        elif active_method == "pin":
-            if len(raw_digits) != 6:
-                flash("Please enter your 6-digit Security PIN.", "error")
-                return _render_2fa(active_method)
-            verified_ok = bool(user.get("security_pin_hash")) and verify_user_password(user["security_pin_hash"], raw_digits)
-        else:
-            if len(raw_digits) != 6:
-                flash("Please enter the 6-digit verification code sent to your email.", "error")
-                return _render_2fa("email")
-            verified_ok = check_password_hash(row["otp_hash"], raw_digits)
+        if active_method == "backup" and len(re.sub(r"[^A-Za-z0-9]", "", raw_input)) < 6:
+            flash("Please enter your 8-character backup recovery code.", "error")
+            return _render_2fa(active_method)
+        if active_method == "totp" and len(raw_digits) != 6:
+            flash("Please enter the 6-digit code shown in your Authenticator app.", "error")
+            return _render_2fa(active_method)
+        if active_method == "pin" and len(raw_digits) != 6:
+            flash("Please enter your 6-digit Security PIN.", "error")
+            return _render_2fa(active_method)
+        if active_method == "email" and len(raw_digits) != 6:
+            flash("Please enter the 6-digit verification code sent to your email.", "error")
+            return _render_2fa("email")
+
+        reset_hash = session.get("pending_reset_password_hash")
+        locked_out = False
+        with db_transaction() as tx:
+            fresh_row = tx.fetchone("SELECT * FROM email_login_verifications WHERE id = %s AND user_id = %s", (verif_id, uid))
+            if not fresh_row or fresh_row.get("used") or int(fresh_row.get("attempts", 0)) >= 5:
+                locked_out = True
+                verified_ok = False
+            else:
+                if active_method == "backup":
+                    verified_ok = verify_and_consume_backup_code(user, raw_input)
+                elif active_method == "totp":
+                    verified_ok = verify_totp_code(user.get("two_factor_secret"), raw_digits)
+                elif active_method == "pin":
+                    verified_ok = bool(user.get("security_pin_hash")) and verify_user_password(user["security_pin_hash"], raw_digits)
+                else:
+                    verified_ok = check_password_hash(fresh_row["otp_hash"], raw_digits)
+
+                if verified_ok:
+                    tx.execute("UPDATE email_login_verifications SET approved = 1, used = 1 WHERE id = %s", (fresh_row["id"],))
+                    if reset_hash:
+                        tx.execute("UPDATE users SET password_hash = %s WHERE id = %s", (reset_hash, user["id"]))
+                        user["password_hash"] = reset_hash
+                else:
+                    tx.execute("UPDATE email_login_verifications SET attempts = attempts + 1 WHERE id = %s", (fresh_row["id"],))
+                    upd_row = tx.fetchone("SELECT attempts FROM email_login_verifications WHERE id = %s", (fresh_row["id"],)) or {}
+                    attempts = int(upd_row.get("attempts", attempts + 1))
+                    if attempts >= 5:
+                        tx.execute("UPDATE email_login_verifications SET used = 1 WHERE id = %s", (fresh_row["id"],))
+                        locked_out = True
+
+        if locked_out:
+            clear_pending_2fa()
+            flash("Too many incorrect verification attempts. Please log in again.", "error")
+            return redirect(url_for("login"))
 
         if verified_ok:
-            db_query("UPDATE email_login_verifications SET approved = 1, used = 1 WHERE id = %s", (row["id"],), commit=True)
-            reset_hash = session.get("pending_reset_password_hash")
-            if reset_hash:
-                db_query("UPDATE users SET password_hash = %s WHERE id = %s", (reset_hash, user["id"]), commit=True)
-                user["password_hash"] = reset_hash
-
             clear_pending_2fa()
             complete_student_login(user)
 
@@ -2938,15 +3301,8 @@ def verify_2fa():
                     samesite="Lax",
                 )
             return resp
-        else:
-            attempts += 1
-            db_query("UPDATE email_login_verifications SET attempts = %s WHERE id = %s", (attempts, row["id"]), commit=True)
-            if attempts >= 5:
-                db_query("UPDATE email_login_verifications SET used = 1 WHERE id = %s", (row["id"],), commit=True)
-                clear_pending_2fa()
-                flash("Too many incorrect verification attempts. Please log in again.", "error")
-                return redirect(url_for("login"))
-            flash(f"Invalid verification code. {5 - attempts} attempt(s) remaining.", "error")
+
+        flash(f"Invalid verification code. {max(0, 5 - attempts)} attempt(s) remaining.", "error")
 
     return _render_2fa(active_method)
 
@@ -2965,14 +3321,17 @@ def verify_email_link(token):
         flash("Account not found.", "error")
         return redirect(url_for("login"))
 
-    db_query("UPDATE email_login_verifications SET approved = 1 WHERE id = %s", (row["id"],), commit=True)
+    same_browser = (session.get("pending_email_2fa_id") == row["id"])
+    reset_hash = session.get("pending_reset_password_hash")
+    with db_transaction() as tx:
+        if same_browser:
+            tx.execute("UPDATE email_login_verifications SET approved = 1, used = 1 WHERE id = %s", (row["id"],))
+            if reset_hash:
+                tx.execute("UPDATE users SET password_hash = %s WHERE id = %s", (reset_hash, user["id"]))
+        else:
+            tx.execute("UPDATE email_login_verifications SET approved = 1 WHERE id = %s", (row["id"],))
 
-    # Same browser that initiated Step 1 -> log straight in
-    if session.get("pending_email_2fa_id") == row["id"]:
-        db_query("UPDATE email_login_verifications SET used = 1 WHERE id = %s", (row["id"],), commit=True)
-        reset_hash = session.get("pending_reset_password_hash")
-        if reset_hash:
-            db_query("UPDATE users SET password_hash = %s WHERE id = %s", (reset_hash, user["id"]), commit=True)
+    if same_browser:
         clear_pending_2fa()
         complete_student_login(user)
         flash(f"Email verified! Welcome back, {user['name']}.", "success")
@@ -3002,10 +3361,11 @@ def api_2fa_status():
     if row.get("approved"):
         user = db_query("SELECT * FROM users WHERE id = %s", (uid,), fetchone=True)
         if user:
-            db_query("UPDATE email_login_verifications SET used = 1 WHERE id = %s", (row["id"],), commit=True)
             reset_hash = session.get("pending_reset_password_hash")
-            if reset_hash:
-                db_query("UPDATE users SET password_hash = %s WHERE id = %s", (reset_hash, user["id"]), commit=True)
+            with db_transaction() as tx:
+                tx.execute("UPDATE email_login_verifications SET used = 1 WHERE id = %s", (row["id"],))
+                if reset_hash:
+                    tx.execute("UPDATE users SET password_hash = %s WHERE id = %s", (reset_hash, user["id"]))
             clear_pending_2fa()
             complete_student_login(user)
             flash(f"Email verified! Welcome back, {user['name']}.", "success")
@@ -3060,12 +3420,12 @@ def forgot_password():
         if get_available_2fa_methods(primary_user):
             return start_2fa_challenge(primary_user, pending_reset_hash=new_hash)
 
-        for u in users:
-            db_query(
-                "UPDATE users SET password_hash = %s WHERE id = %s",
-                (new_hash, u["id"]),
-                commit=True
-            )
+        with db_transaction() as tx:
+            for u in users:
+                tx.execute(
+                    "UPDATE users SET password_hash = %s WHERE id = %s",
+                    (new_hash, u["id"])
+                )
         dump_full_database_to_backup()
 
         complete_student_login(primary_user)
@@ -3160,11 +3520,14 @@ def public_portfolio(username):
         target_user_id = session.get("user_id")
         target_user = db_query(f"SELECT {select_cols} FROM users WHERE id = %s LIMIT 1", (target_user_id,), fetchone=True)
 
+    target_user_is_real = True
     if not target_user:
         target_user = {"id": 1, "name": "Student Developer", "email": "student@example.com"}
         target_user_id = 1
+        target_user_is_real = False
 
-    ensure_user_solved_problems_synced(target_user_id)
+    if target_user_is_real:
+        ensure_user_solved_problems_synced(target_user_id)
     platforms = get_user_coding_profiles(target_user_id)
     connected_platforms = [p for p in platforms if p.get("connected")]
     total_solved = sum([p.get("problems_solved", 0) for p in connected_platforms])
@@ -3222,7 +3585,8 @@ def public_portfolio(username):
         "codeforces_url": cf_url
     })
 
-    sync_github_projects_for_user(target_user_id)
+    if target_user_is_real:
+        sync_github_projects_for_user(target_user_id)
     user_projects = get_user_projects(target_user_id)
     user_badges = get_user_badges(target_user_id)
 
@@ -4113,16 +4477,16 @@ def sync_real_user_solved_from_apis(user_id):
         except Exception as e:
             print(f"Notice fetching live Codeforces solved for {cf_handle}: {e}")
 
-    # Only replace DB problems if fresh problems were successfully fetched
+    # Replace solved problems atomically so crash mid-batch cannot wipe existing solved records
     if new_problems:
-        db_query('DELETE FROM user_solved_problems WHERE user_id = %s', (user_id,), commit=True)
-        for p in new_problems:
-            db_query(
-                '''INSERT INTO user_solved_problems (user_id, problem_id, title, num, topic, diff, platform, created_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)''',
-                p,
-                commit=True
-            )
+        with db_transaction() as tx:
+            tx.execute("DELETE FROM user_solved_problems WHERE user_id = %s", (user_id,))
+            for p in new_problems:
+                tx.execute(
+                    """INSERT INTO user_solved_problems (user_id, problem_id, title, num, topic, diff, platform, created_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                    p
+                )
 
 @app.route("/skills")
 @login_required
@@ -4527,10 +4891,13 @@ def admin_delete_user(user_id):
             del backup["users"][em]
             save_persistent_backup(backup)
 
-    db_query("DELETE FROM users WHERE id = %s", (user_id,), commit=True)
-    db_query("DELETE FROM coding_profiles WHERE user_id = %s", (user_id,), commit=True)
-    db_query("DELETE FROM projects WHERE user_id = %s", (user_id,), commit=True)
-    db_query("DELETE FROM user_solved_problems WHERE user_id = %s", (user_id,), commit=True)
+    with db_transaction() as tx:
+        for child_tbl in [
+            "email_login_verifications", "coding_profiles", "sync_logs",
+            "projects", "badges", "user_custom_badges", "nudges", "user_solved_problems"
+        ]:
+            tx.execute(f"DELETE FROM {child_tbl} WHERE user_id = %s", (user_id,))
+        tx.execute("DELETE FROM users WHERE id = %s", (user_id,))
     dump_full_database_to_backup()
     flash(f"Student account #{user_id} removed from system.", "success")
     return redirect(url_for("admin_dashboard"))
@@ -4684,11 +5051,16 @@ def admin_award_badge():
     user_id = request.form.get("user_id")
     badge_id = request.form.get("badge_id")
     if user_id and badge_id:
-        db_query(
-            "INSERT INTO user_custom_badges (user_id, badge_id, awarded_at) VALUES (%s, %s, %s)",
-            (user_id, badge_id, datetime.utcnow()),
-            commit=True
-        )
+        with db_transaction() as tx:
+            ex = tx.fetchone(
+                "SELECT id FROM user_custom_badges WHERE user_id = %s AND badge_id = %s LIMIT 1",
+                (user_id, badge_id)
+            )
+            if not ex:
+                tx.execute(
+                    "INSERT INTO user_custom_badges (user_id, badge_id, awarded_at) VALUES (%s, %s, %s)",
+                    (user_id, badge_id, datetime.utcnow())
+                )
         flash("Custom Badge awarded to student profile!", "success")
     return redirect(url_for("admin_dashboard"))
 
@@ -5022,13 +5394,13 @@ def setup_totp_2fa():
         return redirect(url_for("user_profile") + "#security-2fa")
 
     new_method = _merge_2fa_method_flag(user.get("two_factor_method"), "totp", True)
-    db_query(
-        "UPDATE users SET two_factor_enabled = 1, two_factor_method = %s, two_factor_secret = %s WHERE id = %s",
-        (new_method, pending_secret, user_id),
-        commit=True
-    )
+    with db_transaction() as tx:
+        tx.execute(
+            "UPDATE users SET two_factor_enabled = 1, two_factor_method = %s, two_factor_secret = %s WHERE id = %s",
+            (new_method, pending_secret, user_id)
+        )
+        _ensure_backup_codes_for_user(user_id, user)
     session.pop("pending_totp_secret", None)
-    _ensure_backup_codes_for_user(user_id, user)
     flash("Authenticator App 2-Step Verification is now ACTIVE! Save your backup recovery codes below.", "success")
     return redirect(url_for("user_profile") + "#security-2fa")
 
@@ -5087,12 +5459,12 @@ def set_security_pin_2fa():
 
     pin_hash = generate_password_hash(pin)
     new_method = _merge_2fa_method_flag(user.get("two_factor_method"), "pin", True)
-    db_query(
-        "UPDATE users SET security_pin_hash = %s, two_factor_enabled = 1, two_factor_method = %s WHERE id = %s",
-        (pin_hash, new_method, user_id),
-        commit=True
-    )
-    _ensure_backup_codes_for_user(user_id, user)
+    with db_transaction() as tx:
+        tx.execute(
+            "UPDATE users SET security_pin_hash = %s, two_factor_enabled = 1, two_factor_method = %s WHERE id = %s",
+            (pin_hash, new_method, user_id)
+        )
+        _ensure_backup_codes_for_user(user_id, user)
     flash("6-Digit Security PIN saved! Step 2 PIN verification is now active on every login.", "success")
     resp = make_response(redirect(url_for("user_profile") + "#security-2fa"))
     resp.delete_cookie("skillstack_2fa_trust")
@@ -6090,15 +6462,19 @@ def api_import_github_repos():
 
     imported = 0
     skipped = 0
-    for r in repos:
-        if insert_github_repo_project(user_id, r):
-            imported += 1
-        else:
-            skipped += 1
-
+    with db_transaction() as tx:
+        for r in repos:
+            if insert_github_repo_project(user_id, r):
+                imported += 1
+            else:
+                skipped += 1
+        if imported > 0:
+            tx.execute("UPDATE users SET projects_cleared = 0 WHERE id = %s", (user_id,))
+        check_and_award_badges(user_id)
+        _, new_score = refresh_user_aggregate_score(user_id)
     if imported > 0:
-        db_query("UPDATE users SET projects_cleared = 0 WHERE id = %s", (user_id,), commit=True)
-    check_and_award_badges(user_id)
+        sync_redis_leaderboard_user(user_id, new_score)
+        cache_delete("leaderboard:top50")
     dump_full_database_to_backup()
     return jsonify({
         "success": True,
@@ -6112,14 +6488,20 @@ def api_import_github_repos():
 @login_required
 def delete_project(project_id):
     user_id = session.get("user_id", 1)
-    success = delete_user_project(user_id, project_id)
-    if success:
-        remaining = get_user_projects(user_id)
-        db_query(
-            "UPDATE users SET projects_cleared = %s WHERE id = %s",
-            (1 if len(remaining) == 0 else 0, user_id),
-            commit=True
-        )
+    success = False
+    new_score = None
+    with db_transaction() as tx:
+        success = delete_user_project(user_id, project_id)
+        if success:
+            remaining = get_user_projects(user_id)
+            tx.execute(
+                "UPDATE users SET projects_cleared = %s WHERE id = %s",
+                (1 if len(remaining) == 0 else 0, user_id)
+            )
+            _, new_score = refresh_user_aggregate_score(user_id)
+    if success and new_score is not None:
+        sync_redis_leaderboard_user(user_id, new_score)
+        cache_delete("leaderboard:top50")
         dump_full_database_to_backup()
     return jsonify({
         "success": success,
