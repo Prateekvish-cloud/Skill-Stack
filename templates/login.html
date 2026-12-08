@@ -54,12 +54,12 @@
       </div>
     </section>
 
-    <!-- Right Column: Glass Sign-In Form Preserving All SkillStack Auth Features -->
+    <!-- Right Column: Classic SkillStack Login Controls Merged Directly Into Image (No Box Panel) -->
     <section class="login-form-pane">
       <h2 class="login-heading">Sign in</h2>
 
-      <!-- Role Selector Tabs -->
-      <div class="role-tabs" style="margin-bottom:16px;">
+      <!-- 2. Role Selector Tabs -->
+      <div class="role-tabs">
         <button type="button" id="tabStudentBtn" class="role-tab-btn active" onclick="switchLoginRole('student')">
           Student Login
         </button>
@@ -68,14 +68,13 @@
         </button>
       </div>
 
-      <!-- Student Login Form -->
+      <!-- 3. Student Login Form -->
       <div id="studentLoginForm">
-        <p class="auth-sub auth-sub-spacing" style="color:rgba(255,251,244,0.82); margin-bottom:14px;">
-          Student Portal — Sign in to access your unified coding profile, badges, and roadmap.
-        </p>
+        <h3 class="auth-title" style="margin:0 0 4px 0;">Student Portal</h3>
+        <p class="auth-sub auth-sub-spacing">Sign in to access your unified coding profile, badges, and roadmap.</p>
 
         {% if google_oauth_enabled %}
-        <a href="{{ url_for('google_login') }}" style="display:flex; align-items:center; justify-content:center; gap:10px; width:100%; padding:11px 14px; border-radius:8px; background:#ffffff; color:#1f1f1f; font-weight:700; font-size:13.5px; text-decoration:none; border:1px solid rgba(255,255,255,0.2); box-sizing:border-box; margin-bottom:12px;">
+        <a href="{{ url_for('google_login') }}" style="display:flex; align-items:center; justify-content:center; gap:10px; width:100%; padding:11px 14px; border-radius:10px; background:#ffffff; color:#1f1f1f; font-weight:700; font-size:13.5px; text-decoration:none; border:1px solid rgba(255,255,255,0.2); box-sizing:border-box; margin-bottom:14px; box-shadow:0 6px 18px rgba(0,0,0,0.35);">
           <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
             <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
             <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
@@ -85,10 +84,10 @@
           <span>Continue with Google</span>
         </a>
 
-        <div style="display:flex; align-items:center; gap:10px; margin: 10px 0 12px;">
-          <div style="flex:1; height:1px; background:rgba(216,207,188,0.22);"></div>
-          <span style="font-size:10.5px; font-weight:700; color:rgba(255,251,244,0.72); text-transform:uppercase; letter-spacing:0.8px;">Or with Email</span>
-          <div style="flex:1; height:1px; background:rgba(216,207,188,0.22);"></div>
+        <div style="display:flex; align-items:center; gap:10px; margin: 12px 0 14px;">
+          <div style="flex:1; height:1px; background:rgba(216,207,188,0.28);"></div>
+          <span style="font-size:10.5px; font-weight:700; color:rgba(255,251,244,0.82); text-transform:uppercase; letter-spacing:0.8px; text-shadow:0 1px 6px rgba(0,0,0,0.8);">Or with Email</span>
+          <div style="flex:1; height:1px; background:rgba(216,207,188,0.28);"></div>
         </div>
         {% endif %}
 
@@ -106,36 +105,26 @@
             </div>
           </div>
 
-          <div class="login-remember-row">
-            <label class="login-remember-label">
-              <input type="checkbox" name="remember_me" checked />
-              <span>Remember Me</span>
-            </label>
-            <a href="{{ url_for('forgot_password') }}" style="color:#FFFBF4; text-decoration:underline; font-weight:600;">Forgot password?</a>
-          </div>
-
-          <button type="submit" class="login-submit-btn">
-            Sign in now ↗
+          <button type="submit" class="btn-primary auth-btn-full" style="font-weight:700;">
+            Continue ↗
           </button>
         </form>
 
-        <div style="margin-top:14px; padding:9px 12px; border-radius:9px; background:rgba(57,211,83,0.12); border:1px solid rgba(57,211,83,0.28); font-size:11.5px; color:rgba(255,251,244,0.88); display:flex; align-items:center; gap:8px;">
+        <div style="margin-top:14px; padding:9px 12px; border-radius:9px; background:rgba(16,28,20,0.68); backdrop-filter:blur(8px); border:1px solid rgba(57,211,83,0.32); font-size:11.5px; color:rgba(255,251,244,0.88); display:flex; align-items:center; gap:8px;">
           <span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#39d353" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg></span>
-          <span>Protected by <strong style="color:#FFFBF4;">Two-Step Verification</strong> — Authenticator App, Security PIN &amp; Email verification.</span>
+          <span>Protected by <strong style="color:var(--ink);">Two-Step Verification</strong> — Authenticator App, Security PIN &amp; Email verification.</span>
         </div>
 
-        <div class="login-legal-note">
-          New student? <a href="{{ url_for('signup') }}" style="color:var(--primary); font-weight:700; text-decoration:underline;">Create an account</a>
-          &nbsp;•&nbsp;
-          <a href="{{ url_for('index') }}" style="color:rgba(255,251,244,0.85); text-decoration:underline;">Explore SkillStack</a>
+        <div class="auth-footer-links" style="margin-top:16px; text-shadow:0 1px 8px rgba(0,0,0,0.85);">
+          <span>New student? <a href="{{ url_for('signup') }}">Create an account</a></span>
+          <a href="{{ url_for('forgot_password') }}">Forgot password?</a>
         </div>
       </div>
 
-      <!-- Educator Admin Login Form -->
+      <!-- 5. Educator Admin Login Form -->
       <div id="adminLoginForm" class="hidden-form">
-        <p class="auth-sub auth-sub-spacing" style="color:rgba(255,251,244,0.82); margin-bottom:14px;">
-          Educator Portal — Secure login for institution managers &amp; professors.
-        </p>
+        <h3 class="auth-title" style="margin:0 0 4px 0;">Educator Portal</h3>
+        <p class="auth-sub auth-sub-spacing">Secure login for institution managers &amp; professors.</p>
 
         <form method="POST" action="{{ url_for('admin_login') }}" class="auth-form">
           <div class="field">
@@ -151,14 +140,10 @@
             </div>
           </div>
 
-          <button type="submit" class="login-submit-btn">
+          <button type="submit" class="btn-primary auth-btn-full" style="font-weight:700;">
             Authenticate Admin Access ↗
           </button>
         </form>
-
-        <div class="login-legal-note">
-          Are you a student? <button type="button" onclick="switchLoginRole('student')" style="background:none; border:none; color:var(--primary); font-weight:700; cursor:pointer; text-decoration:underline; padding:0;">Switch to Student Login</button>
-        </div>
       </div>
     </section>
 
