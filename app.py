@@ -2886,17 +2886,41 @@ def is_email_service_configured():
 
 @app.context_processor
 def inject_auth_flags():
-    """Expose auth configuration, canonical portfolio slug, and active user avatar cleanly to all templates."""
+    """Expose auth configuration, canonical portfolio slug, active avatar, and rotating login scene cleanly."""
     uid = session.get("user_id")
     fallback_slug = make_slug(session.get("user_name")) or "profile"
     avatar_src = get_cached_user_avatar_src(uid) if uid else ""
+    active_bg = session.get("active_login_bg") or LOGIN_BACKGROUNDS[0]
     return {
         "google_oauth_enabled": is_google_oauth_configured(),
         "email_service_configured": is_email_service_configured(),
         "current_portfolio_slug": session.get("user_slug") or fallback_slug,
         "current_user_avatar": avatar_src,
         "current_user_initials": _calc_initials(session.get("user_name")),
+        "login_bg": active_bg,
+        "login_bg_list": LOGIN_BACKGROUNDS,
     }
+
+
+LOGIN_BACKGROUNDS = [
+    {"file": "images/login-bg/skillstack-studio.jpg", "label": "Developer Code Studio"},
+    {"file": "images/login-bg/python-algorithms.jpg", "label": "Algorithms & DSA Engine"},
+    {"file": "images/login-bg/developer-monitors.jpg", "label": "Multi-Monitor Workspace"},
+    {"file": "images/login-bg/code-matrix.jpg", "label": "Live Execution Matrix"},
+    {"file": "images/login-bg/campus-library.jpg", "label": "Campus Coding Archive"},
+]
+
+
+def _pick_login_background(force_new=True):
+    """Select a SkillStack-themed background image that rotates cleanly on every /login visit."""
+    prev_file = (session.get("last_login_bg") or "").strip()
+    if not force_new and session.get("active_login_bg"):
+        return session["active_login_bg"]
+    pool = [bg for bg in LOGIN_BACKGROUNDS if bg["file"] != prev_file] or LOGIN_BACKGROUNDS
+    chosen = secrets.choice(pool)
+    session["last_login_bg"] = chosen["file"]
+    session["active_login_bg"] = chosen
+    return chosen
 
 
 def send_2fa_verification_email(to_email, code, verify_url=None, user_name="Developer"):
@@ -3279,6 +3303,10 @@ def start_2fa_challenge(user, pending_reset_hash=None):
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    if request.method == "GET":
+        _pick_login_background(force_new=True)
+    elif not session.get("active_login_bg"):
+        _pick_login_background(force_new=True)
     if request.method == "POST":
         client_ip = get_client_ip(request)
         ip_login_limit = max(20, int(os.getenv("LOGIN_RATE_LIMIT", "180")))
