@@ -2728,19 +2728,53 @@ def get_google_redirect_uri():
     return url_for("google_callback", _external=True)
 
 
+def _is_authorized_admin_email(email_str):
+    """Return (authorized_bool, admin_name) for ADMIN_EMAIL, ADMIN_GOOGLE_EMAILS, or DB role='admin'."""
+    clean_email = (email_str or "").strip().lower()
+    if not clean_email or "@" not in clean_email:
+        return False, ""
+    configured_admin = os.environ.get("ADMIN_EMAIL", "admin@skillstack.com").strip().lower()
+    if clean_email == configured_admin:
+        return True, "Educator Console Admin"
+    allowed_admins = {
+        item.strip().lower()
+        for item in os.getenv("ADMIN_GOOGLE_EMAILS", "").split(",")
+        if item.strip()
+    }
+    if clean_email in allowed_admins:
+        return True, ""
+    db_admin = db_query(
+        "SELECT id, name FROM users WHERE LOWER(email) = %s AND LOWER(COALESCE(role, '')) = 'admin' LIMIT 1",
+        (clean_email,),
+        fetchone=True,
+    )
+    if db_admin:
+        return True, (db_admin.get("name") or "").strip()
+    return False, ""
+
+
 @app.route("/auth/google")
 def google_login():
     """Initiate official Google OAuth 2.0 Sign-In / Gmail Verification."""
+    role_req = request.args.get("role", "").strip().lower()
+    next_page = request.args.get("next", "").strip().lower()
     if not is_google_oauth_configured():
         flash(
             "Google Sign-In is not enabled yet. Please sign in using your email and password.",
             "error"
         )
+        if role_req == "admin":
+            return redirect(url_for("admin_login") if next_page == "admin_login" else url_for("login", role="admin"))
         return redirect(url_for("user_profile") if session.get("user_id") else url_for("login"))
 
     state = secrets.token_urlsafe(24)
     session["google_oauth_state"] = state
-    session["google_oauth_origin"] = "profile" if session.get("user_id") else ("verify_2fa" if session.get("pending_email_2fa_uid") else "login")
+    if role_req == "admin":
+        session["google_oauth_origin"] = "admin"
+        session["google_oauth_admin_next"] = "admin_login" if next_page == "admin_login" else "login_admin"
+    else:
+        session.pop("google_oauth_admin_next", None)
+        session["google_oauth_origin"] = "profile" if session.get("user_id") else ("verify_2fa" if session.get("pending_email_2fa_uid") else "login")
 
     params = urllib.parse.urlencode({
         "client_id": os.getenv("GOOGLE_CLIENT_ID", "").strip(),
@@ -2756,23 +2790,34 @@ def google_login():
 
 @app.route("/auth/google/callback")
 def google_callback():
-    """Verify Google OAuth 2.0 response, confirm verified Gmail, and sign user in."""
+    """Verify Google OAuth 2.0 response, confirm verified Gmail, and sign student or admin in."""
     if request.args.get("error"):
         session.pop("google_oauth_state", None)
+        origin_err = session.pop("google_oauth_origin", "login")
+        admin_next_err = session.pop("google_oauth_admin_next", "login_admin")
         flash("Google authentication was cancelled or denied.", "error")
+        if origin_err == "admin":
+            return redirect(url_for("admin_login") if admin_next_err == "admin_login" else url_for("login", role="admin"))
         return redirect(url_for("login"))
 
     state = request.args.get("state", "")
     expected_state = session.pop("google_oauth_state", None)
     origin = session.pop("google_oauth_origin", "login")
+    admin_next = session.pop("google_oauth_admin_next", "login_admin")
+
+    def _oauth_fail_redirect():
+        if origin == "admin":
+            return redirect(url_for("admin_login") if admin_next == "admin_login" else url_for("login", role="admin"))
+        return redirect(url_for("login"))
+
     if not state or not expected_state or not hmac.compare_digest(state, expected_state):
         flash("Invalid Google security state. Please try again.", "error")
-        return redirect(url_for("login"))
+        return _oauth_fail_redirect()
 
     code = request.args.get("code", "").strip()
     if not code:
         flash("Missing Google authorization code.", "error")
-        return redirect(url_for("login"))
+        return _oauth_fail_redirect()
 
     try:
         token_payload = urllib.parse.urlencode({
@@ -2803,7 +2848,7 @@ def google_callback():
     except Exception as oauth_err:
         print("Notice during Google OAuth callback:", oauth_err)
         flash("Could not verify your Google account. Please try again.", "error")
-        return redirect(url_for("login"))
+        return _oauth_fail_redirect()
 
     g_email = (g_user.get("email") or "").strip().lower()
     g_verified = bool(g_user.get("email_verified"))
@@ -2814,7 +2859,23 @@ def google_callback():
 
     if not g_email or not g_verified:
         flash("Google account email must be verified with Google before signing in.", "error")
-        return redirect(url_for("login"))
+        return _oauth_fail_redirect()
+
+    # Educator Admin Google Sign-In (strictly restricted to authorized admin emails)
+    if origin == "admin":
+        is_adm_ok, adm_name = _is_authorized_admin_email(g_email)
+        if not is_adm_ok:
+            flash(
+                f"Google account ({g_email}) is not authorized for Educator Admin access. Configure ADMIN_EMAIL or ADMIN_GOOGLE_EMAILS on the server.",
+                "error"
+            )
+            return _oauth_fail_redirect()
+        session.permanent = True
+        session["admin_logged_in"] = True
+        session["admin_name"] = adm_name or g_name or "Educator Console Admin"
+        session["admin_email"] = g_email
+        flash(f"Verified & signed in as Educator Admin ({g_email}) ✓", "success")
+        return redirect(url_for("admin_dashboard"))
 
     # If user initiated linking from an already logged-in session
     if origin == "profile" and session.get("user_id"):
@@ -4958,6 +5019,7 @@ def admin_login():
 def admin_logout():
     session.pop("admin_logged_in", None)
     session.pop("admin_name", None)
+    session.pop("admin_email", None)
     flash("Logged out from Admin Console.", "success")
     return redirect(url_for("index"))
 

@@ -24,6 +24,18 @@
       {% endif %}
     {% endwith %}
 
+    {% if google_oauth_enabled %}
+      {% set google_auth_url = url_for('google_login', role='admin', next='admin_login') %}
+      {% set google_btn_label = 'Continue with Google' %}
+      {% include '_google_button.html' %}
+
+      <div style="display:flex; align-items:center; gap:10px; margin: 12px 0 14px;">
+        <div style="flex:1; height:1px; background:rgba(216,207,188,0.22);"></div>
+        <span style="font-size:10.5px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:0.8px;">Or with Admin Email</span>
+        <div style="flex:1; height:1px; background:rgba(216,207,188,0.22);"></div>
+      </div>
+    {% endif %}
+
     <form action="{{ url_for('admin_login') }}" method="POST" class="auth-form" style="text-align:left;">
       <div class="field">
         <label>Admin Email Address</label>
