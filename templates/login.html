@@ -6,6 +6,9 @@
   .floating-stack {
     display: none !important;
   }
+  .hidden-form {
+    display: none !important;
+  }
 </style>
 
 <div class="login-hero-stage">
@@ -121,10 +124,10 @@
         </div>
       </div>
 
-      <!-- 5. Educator Admin Login Form -->
-      <div id="adminLoginForm" class="hidden-form">
+      <!-- 5. Educator Admin Login Panel (completely hidden until switched) -->
+      <div id="adminLoginForm" class="hidden-form" hidden style="display:none;">
         <h3 class="auth-title" style="margin:0 0 4px 0;">Educator Portal</h3>
-        <p class="auth-sub auth-sub-spacing">Secure login for institution managers &amp; professors.</p>
+        <p class="auth-sub auth-sub-spacing">Separate admin sign-in panel for institution managers &amp; professors.</p>
 
         <form method="POST" action="{{ url_for('admin_login') }}" class="auth-form">
           <div class="field">
@@ -144,6 +147,11 @@
             Authenticate Admin Access ↗
           </button>
         </form>
+
+        <div class="auth-footer-links" style="margin-top:16px; justify-content:center; text-shadow:0 1px 8px rgba(0,0,0,0.85);">
+          <span>Are you a student?</span>
+          <button type="button" onclick="switchLoginRole('student')" style="background:none; border:none; color:var(--primary); font-weight:700; cursor:pointer; text-decoration:underline; padding:0; font-size:12.5px;">Switch to Student Login ←</button>
+        </div>
       </div>
     </section>
 
@@ -186,17 +194,28 @@
     const adminBtn = document.getElementById('tabAdminBtn');
     const studentForm = document.getElementById('studentLoginForm');
     const adminForm = document.getElementById('adminLoginForm');
+    const headingEl = document.querySelector('.login-heading');
 
     if (role === 'student') {
       studentBtn.classList.add('active');
       adminBtn.classList.remove('active');
       studentForm.classList.remove('hidden-form');
+      studentForm.hidden = false;
+      studentForm.style.display = 'block';
       adminForm.classList.add('hidden-form');
+      adminForm.hidden = true;
+      adminForm.style.display = 'none';
+      if (headingEl) headingEl.textContent = 'Sign in';
     } else {
       adminBtn.classList.add('active');
       studentBtn.classList.remove('active');
       adminForm.classList.remove('hidden-form');
+      adminForm.hidden = false;
+      adminForm.style.display = 'block';
       studentForm.classList.add('hidden-form');
+      studentForm.hidden = true;
+      studentForm.style.display = 'none';
+      if (headingEl) headingEl.textContent = 'Admin Sign in';
     }
   }
 

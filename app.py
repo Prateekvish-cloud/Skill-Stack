@@ -3303,6 +3303,11 @@ def start_2fa_challenge(user, pending_reset_hash=None):
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    def _render_login_no_store(status_code=200):
+        resp = make_response(render_template("login.html"), status_code)
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return resp
+
     if request.method == "GET":
         _pick_login_background(force_new=True)
     elif not session.get("active_login_bg"):
@@ -3312,18 +3317,18 @@ def login():
         ip_login_limit = max(20, int(os.getenv("LOGIN_RATE_LIMIT", "180")))
         if not check_rate_limit(f"login:{client_ip}", max_calls=ip_login_limit, window_seconds=60):
             flash("Too many login requests from your network. Please wait a minute and try again.", "error")
-            return render_template("login.html"), 429
+            return _render_login_no_store(429)
 
         identifier = request.form.get("email", "").strip()
         password = request.form.get("password", "")
 
         if not identifier or not password:
             flash("Please enter both your email/username and password.", "error")
-            return render_template("login.html")
+            return _render_login_no_store()
 
         if not check_rate_limit(f"login_id:{identifier.lower()}", max_calls=15, window_seconds=60):
             flash("Too many failed or rapid login attempts for this account. Please wait a minute.", "error")
-            return render_template("login.html"), 429
+            return _render_login_no_store(429)
 
         # Allow educator admin credentials to authenticate cleanly
         admin_email = os.environ.get("ADMIN_EMAIL", "admin@skillstack.com").lower()
@@ -3343,7 +3348,7 @@ def login():
 
         if not users:
             flash("No account found with this email or username. Please sign up first.", "error")
-            return render_template("login.html")
+            return _render_login_no_store()
 
         matched_user = None
         for u in users:
@@ -3352,7 +3357,7 @@ def login():
             if not stored_hash or stored_hash in BOGUS_TEST_HASHES:
                 if len(password.strip()) < 4:
                     flash("Password must be at least 4 characters.", "error")
-                    return render_template("login.html")
+                    return _render_login_no_store()
                 new_hash = generate_password_hash(password)
                 db_query("UPDATE users SET password_hash = %s WHERE id = %s", (new_hash, u["id"]), commit=True)
                 u["password_hash"] = new_hash
@@ -3364,7 +3369,7 @@ def login():
 
         if not matched_user:
             flash("Incorrect password. Please check your password or click 'Forgot password?' below to reset it.", "error")
-            return render_template("login.html")
+            return _render_login_no_store()
 
         # Upgrade legacy plaintext hash cleanly if applicable
         if not (matched_user.get("password_hash") or "").startswith(("scrypt:", "pbkdf2:")):
@@ -3390,7 +3395,7 @@ def login():
             flash(f"Welcome back, {matched_user['name']}!", "success")
         return redirect(url_for("dashboard"))
 
-    return render_template("login.html")
+    return _render_login_no_store()
 
 
 @app.route("/verify-2fa", methods=["GET", "POST"])
