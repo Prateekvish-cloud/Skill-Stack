@@ -821,7 +821,7 @@
       document.getElementById('inspCollege').textContent = studentData.college || 'IMS Engineering College';
       document.getElementById('inspSolved').textContent = studentData.solved || 0;
       document.getElementById('inspRating').textContent = studentData.rating || 'Active';
-      document.getElementById('inspStreak').textContent = (studentData.streak || 42) + ' Days';
+      document.getElementById('inspStreak').textContent = (studentData.streak ?? 0) + ' Days';
 
       const pContainer = document.getElementById('inspPlatformsGrid');
       if (pContainer) {

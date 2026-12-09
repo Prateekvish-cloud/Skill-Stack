@@ -26,7 +26,7 @@
           <div class="dash-user-meta">
             {% if user_location %}<span>● {{ user_location }}</span>{% endif %}
             {% if user_college %}<span>◆ {{ user_college }}</span>{% endif %}
-            <span style="color:#D8CFBC;">▲ {{ stats.streak_days }} Days Active Streak</span>
+            <span style="color:#D8CFBC;" class="dash-streak-live" data-streak-fmt="full">▲ {{ stats.streak_days }} Days Active Streak</span>
             <a href="{{ url_for('user_profile') }}#security-2fa" style="text-decoration:none; font-size:11.5px; font-weight:700; padding:2px 8px; border-radius:6px; background:{{ 'rgba(57,211,83,0.14)' if (google_connected or has_active_2fa) else 'rgba(255,167,38,0.14)' }}; border:1px solid {{ 'rgba(57,211,83,0.35)' if (google_connected or has_active_2fa) else 'rgba(255,167,38,0.35)' }}; color:{{ '#39d353' if (google_connected or has_active_2fa) else '#ffa726' }};">
               {% if has_active_2fa %}
                 ✓ 2-Step Protected
@@ -141,7 +141,7 @@
           </div>
           <div class="stat-card">
             <p class="stat-label">Active Streak</p>
-            <p class="stat-value" style="color:#D8CFBC; text-shadow:0 0 10px rgba(216,207,188,0.3);">{{ stats.streak_days }} Days ▲</p>
+            <p class="stat-value dash-streak-live" data-streak-fmt="days" style="color:#D8CFBC; text-shadow:0 0 10px rgba(216,207,188,0.3);">{{ stats.streak_days }} Days ▲</p>
           </div>
           <div class="stat-card">
             <p class="stat-label">Unified Score</p>
@@ -399,7 +399,7 @@
                 </div>
 
                 <div class="holo-foot-row">
-                  <span>▲ {{ stats.streak_days }}d Active Streak</span>
+                  <span class="dash-streak-live" data-streak-fmt="short">▲ {{ stats.streak_days }}d Active Streak</span>
                   <span>Hover to tilt • Click Flip</span>
                 </div>
               </div>
@@ -871,7 +871,14 @@
         heatmapMonths.innerHTML = headerHtml;
       }
 
-      const todayStr = today.toISOString().split('T')[0];
+      function toLocalDateKey(dt) {
+        const y = dt.getFullYear();
+        const m = String(dt.getMonth() + 1).padStart(2, '0');
+        const day = String(dt.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+      }
+
+      const todayStr = toLocalDateKey(today);
       const todayCount = (dailyData || {})[todayStr] || 0;
 
       function setDefaultInspector() {
@@ -888,7 +895,7 @@
       for (let i = 0; i < TOTAL_DAYS; i++) {
         const d = new Date(startDate);
         d.setDate(startDate.getDate() + i);
-        const dateKey = d.toISOString().split('T')[0];
+        const dateKey = toLocalDateKey(d);
         const isFuture = d > today;
         const isToday = (dateKey === todayStr);
 
@@ -916,14 +923,29 @@
       dashHeatmap.addEventListener('mouseleave', setDefaultInspector);
     }
 
+    function syncLiveStreakDisplays(streakVal) {
+      const s = Number(streakVal) || 0;
+      const unit = s === 1 ? 'Day' : 'Days';
+      document.querySelectorAll('.dash-streak-live').forEach(el => {
+        const fmt = el.getAttribute('data-streak-fmt');
+        if (fmt === 'full') el.textContent = `▲ ${s} ${unit} Active Streak`;
+        else if (fmt === 'short') el.textContent = `▲ ${s}d Active Streak`;
+        else el.textContent = `${s} ${unit} ▲`;
+      });
+    }
+
     // Fetch real data from the API
     fetch('/api/streak-calendar')
       .then(r => r.json())
       .then(data => {
         if (data && data.success) {
           buildHeatmap(data.daily);
+          syncLiveStreakDisplays(data.streak);
           if (streakBadge) streakBadge.textContent = `▲ ${data.streak} Day${data.streak !== 1 ? 's' : ''}`;
-          if (heatmapTotal) heatmapTotal.textContent = `${data.total} total submissions (LC + GH + CF)`;
+          if (heatmapTotal) {
+            const extra = (typeof data.longest_streak === 'number') ? ` • Best: ${data.longest_streak}d` : '';
+            heatmapTotal.textContent = `${data.total} total submissions (LC + GH + CF)${extra}`;
+          }
         } else {
           // No platforms connected yet
           buildHeatmap({});
@@ -1559,7 +1581,7 @@
           </div>
           <div>
             <div style="font-size:9.5px; color:var(--muted);">Streak</div>
-            <div style="font-size:12px; font-weight:700; color:#39d353;">{{ stats.streak_days }} Days ▲</div>
+            <div class="dash-streak-live" data-streak-fmt="days" style="font-size:12px; font-weight:700; color:#39d353;">{{ stats.streak_days }} Days ▲</div>
           </div>
         </div>
       </div>

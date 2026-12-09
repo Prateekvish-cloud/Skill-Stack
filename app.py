@@ -659,6 +659,7 @@ def init_db_tables():
                     slug VARCHAR(150),
                     total_solved INTEGER DEFAULT 0,
                     unified_score INTEGER DEFAULT 0,
+                    streak_days INTEGER DEFAULT 0,
                     created_at TIMESTAMP
                 );
             """)
@@ -816,6 +817,7 @@ def init_db_tables():
                     slug VARCHAR(150),
                     total_solved INTEGER DEFAULT 0,
                     unified_score INTEGER DEFAULT 0,
+                    streak_days INTEGER DEFAULT 0,
                     created_at TIMESTAMP
                 );
                 """,
@@ -967,6 +969,7 @@ def init_db_tables():
                     slug VARCHAR(150),
                     total_solved INT DEFAULT 0,
                     unified_score INT DEFAULT 0,
+                    streak_days INT DEFAULT 0,
                     created_at DATETIME
                 );
             """)
@@ -1121,7 +1124,8 @@ def init_db_tables():
             ("projects_cleared", "INTEGER DEFAULT 0"),
             ("slug", "VARCHAR(150)"),
             ("total_solved", "INTEGER DEFAULT 0"),
-            ("unified_score", "INTEGER DEFAULT 0")
+            ("unified_score", "INTEGER DEFAULT 0"),
+            ("streak_days", "INTEGER DEFAULT 0")
         ]
         for col, col_type in user_cols:
             try:
@@ -1777,6 +1781,7 @@ def save_user_coding_profile(user_id, platform, username, rating, solved_count, 
     if getattr(_TX_LOCAL, "tx", None) is None:
         sync_redis_leaderboard_user(user_id, new_score)
         cache_delete("leaderboard:top50")
+        cache_delete(f"streak_cal:{int(user_id)}")
 
     # Sync to backup state as well (SQLite only)
     if DB_MODE == "sqlite":
@@ -2016,6 +2021,7 @@ def save_user_project(user_id, title, description, tags, repo_url, demo_url, sta
     if getattr(_TX_LOCAL, "tx", None) is None:
         sync_redis_leaderboard_user(user_id, new_score)
         cache_delete("leaderboard:top50")
+        cache_delete(f"streak_cal:{int(user_id)}")
     return res
 
 
@@ -2396,7 +2402,7 @@ def check_and_award_badges(user_id):
     profiles = get_user_coding_profiles(user_id)
     connected = [p for p in profiles if p.get("connected")]
     total_solved = sum([p.get("problems_solved", 0) for p in connected])
-    streak_days = 1 if (connected and total_solved > 0) else 0
+    streak_days = get_user_streak_days(user_id, profiles)
 
     badges_to_award = []
     if total_solved >= 1:
@@ -3921,7 +3927,7 @@ def public_portfolio(username):
                 rank_str = str(u_entry["rank"]).replace("#", "")
                 break
 
-    streak_val = 1 if (connected_platforms and total_solved > 0) else 0
+    streak_val = get_user_streak_days(target_user_id, platforms) if target_user_is_real else 0
 
     stats = {
         "problems_solved": total_solved,
@@ -4332,8 +4338,8 @@ def dashboard():
                 user_rank_str = u_entry['rank']
                 break
 
-    # Real streak days: based on actual connected platforms and activity
-    streak_days = 1 if (connected_platforms and total_solved > 0) else 0
+    # Real consecutive active streak across connected platforms
+    streak_days = get_user_streak_days(user_id, platforms)
 
     stats = {
         "problems_solved": total_solved,
@@ -5036,7 +5042,7 @@ def admin_dashboard():
 
     students = []
     db_users = db_query(
-        "SELECT id, name, email, college, role, total_solved, avatar_url FROM users ORDER BY id DESC LIMIT %s OFFSET %s",
+        "SELECT id, name, email, college, role, total_solved, streak_days, avatar_url FROM users ORDER BY id DESC LIMIT %s OFFSET %s",
         (per_page, offset),
         fetchall=True
     ) or []
@@ -5095,6 +5101,8 @@ def admin_dashboard():
         med_c = int(total_solved * 0.5) if total_solved > 0 else 0
         hard_c = int(total_solved * 0.1) if total_solved > 0 else 0
 
+        cached_cal = cache_get(f"streak_cal:{u_id}")
+        real_streak = int(cached_cal["streak"]) if isinstance(cached_cal, dict) and cached_cal.get("streak") is not None else int(u.get("streak_days") or 0)
         students.append({
             "id": u_id,
             "name": u["name"],
@@ -5105,7 +5113,7 @@ def admin_dashboard():
             "solved": total_solved,
             "rating": lc_rating,
             "badge": badge,
-            "streak": 42 if (u_id == 1 and total_solved > 0) else (7 if total_solved > 0 else 0),
+            "streak": real_streak,
             "platforms": platform_map,
             "easy": easy_c,
             "medium": med_c,
@@ -6067,7 +6075,7 @@ def export_resume():
                 user_rank_str = u_entry["rank"]
                 break
 
-    streak_days = 7 if (lc_prof and total_solved > 0) else 0
+    streak_days = get_user_streak_days(user_id, user_profiles)
 
     profile_data = {
         "name": db_user.get("name") or user_name,
@@ -6589,135 +6597,247 @@ def batch_connect_platforms():
     })
 
 
-@app.route("/api/streak-calendar")
-@login_required
-def api_streak_calendar():
-    """Return real daily submission counts from connected platforms with 15-min cache."""
-    user_id = session.get("user_id", 1)
-    cal_cache_key = f"streak_cal:{user_id}"
-    cached_cal = cache_get(cal_cache_key)
-    if cached_cal:
-        return jsonify(cached_cal)
-    user_profiles = get_user_coding_profiles(user_id)
+def _fetch_lc_streak_calendar(lc_handle):
+    """Fetch LeetCode submissionCalendar and reported userCalendar streak."""
+    daily = {}
+    lc_reported_streak = 0
+    tz_delta = timedelta(minutes=int(os.getenv("STREAK_TZ_OFFSET_MINUTES", "330")))
+    url = "https://leetcode.com/graphql"
+    query = """
+    query userProfileCalendar($username: String!) {
+      matchedUser(username: $username) {
+        userCalendar {
+          streak
+          totalActiveDays
+          submissionCalendar
+        }
+        submissionCalendar
+      }
+    }
+    """
+    payload = json.dumps({"query": query, "variables": {"username": lc_handle}}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Referer": f"https://leetcode.com/u/{urllib.parse.quote(str(lc_handle))}/",
+            "Origin": "https://leetcode.com",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+        mu = (res.get("data") or {}).get("matchedUser") or {}
+        uc = mu.get("userCalendar") or {}
+        lc_reported_streak = int(uc.get("streak") or 0)
+        cal_raw = uc.get("submissionCalendar") or mu.get("submissionCalendar") or "{}"
+        cal = json.loads(cal_raw) if isinstance(cal_raw, str) else (cal_raw or {})
+        for ts_str, cnt in cal.items():
+            try:
+                c_val = int(cnt)
+                if c_val > 0:
+                    dt = (datetime.utcfromtimestamp(int(ts_str)) + tz_delta).date()
+                    daily[dt] = daily.get(dt, 0) + c_val
+            except Exception:
+                pass
+        return daily, lc_reported_streak, False
+    except Exception as e:
+        print(f"Streak calendar LeetCode fetch note: {e}")
+        return daily, lc_reported_streak, True
 
-    # Build handle lookup
+
+def _fetch_github_streak_calendar(gh_handle):
+    """Fetch GitHub yearly contribution counts supporting both modern tooltip DOM and legacy attributes."""
+    daily = {}
+    try:
+        url = f"https://github.com/users/{urllib.parse.quote(str(gh_handle))}/contributions"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            html = resp.read().decode("utf-8", errors="replace")
+
+        # 1. Pair day element id -> date and tooltip for="id" -> count
+        id_to_date = {}
+        for d_str, cid in re.findall(r'data-date="(\d{4}-\d{2}-\d{2})"[^>]*id="(contribution-day-component-[^"]+)"', html):
+            id_to_date[cid] = d_str
+        for cid, d_str in re.findall(r'id="(contribution-day-component-[^"]+)"[^>]*data-date="(\d{4}-\d{2}-\d{2})"', html):
+            id_to_date[cid] = d_str
+
+        id_to_count = {}
+        for cid, cnt_str in re.findall(r'for="(contribution-day-component-[^"]+)"[^>]*>\s*(\d+|No)\s+contribution', html, re.I):
+            id_to_count[cid] = 0 if cnt_str.lower() == "no" else int(cnt_str)
+
+        parsed_dates = set()
+        for cid, d_str in id_to_date.items():
+            if cid in id_to_count:
+                parsed_dates.add(d_str)
+                if id_to_count[cid] > 0:
+                    dt = datetime.strptime(d_str, "%Y-%m-%d").date()
+                    daily[dt] = daily.get(dt, 0) + id_to_count[cid]
+
+        # 2. Fallback: legacy data-count attribute
+        if not parsed_dates:
+            for d_str, cnt_str in re.findall(r'data-date="(\d{4}-\d{2}-\d{2})"[^>]*data-count="(\d+)"', html):
+                parsed_dates.add(d_str)
+                cnt = int(cnt_str)
+                if cnt > 0:
+                    dt = datetime.strptime(d_str, "%Y-%m-%d").date()
+                    daily[dt] = daily.get(dt, 0) + cnt
+
+        # 3. Fallback: data-level attribute (1..4) when tooltip text wasn't matched
+        if not daily:
+            lvl_counts = {1: 1, 2: 3, 3: 6, 4: 10}
+            for d_str, lvl_str in re.findall(r'data-date="(\d{4}-\d{2}-\d{2})"[^>]*data-level="([1-4])"', html):
+                dt = datetime.strptime(d_str, "%Y-%m-%d").date()
+                daily[dt] = daily.get(dt, 0) + lvl_counts.get(int(lvl_str), 1)
+
+        return daily, False
+    except Exception as e:
+        print(f"Streak calendar GitHub fetch note: {e}")
+        return daily, True
+
+
+def _fetch_codeforces_streak_calendar(cf_handle):
+    """Fetch Codeforces accepted submission timestamps by date."""
+    daily = {}
+    tz_delta = timedelta(minutes=int(os.getenv("STREAK_TZ_OFFSET_MINUTES", "330")))
+    try:
+        url = f"https://codeforces.com/api/user.status?handle={urllib.parse.quote(str(cf_handle))}&from=1&count=500"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if data.get("status") == "OK":
+            for sub in data.get("result", []):
+                if sub.get("verdict") == "OK":
+                    try:
+                        dt = (datetime.utcfromtimestamp(int(sub["creationTimeSeconds"])) + tz_delta).date()
+                        daily[dt] = daily.get(dt, 0) + 1
+                    except Exception:
+                        pass
+        return daily, False
+    except Exception as e:
+        print(f"Streak calendar Codeforces fetch note: {e}")
+        return daily, True
+
+
+def compute_user_streak_data(user_id, user_profiles=None, force_refresh=False):
+    """Compute unified multi-platform submission calendar & real active streak with DB persistence."""
+    if not user_id:
+        return {"success": True, "daily": {}, "streak": 0, "longest_streak": 0, "active_days": 0, "total": 0}
+
+    cal_cache_key = f"streak_cal:{int(user_id)}"
+    if not force_refresh:
+        cached_cal = cache_get(cal_cache_key)
+        if cached_cal:
+            return cached_cal
+
+    profiles = user_profiles if user_profiles is not None else get_user_coding_profiles(user_id)
     handles = {}
-    for p in user_profiles:
+    for p in profiles:
         if p.get("connected") and p.get("raw_handle"):
             handles[p["key"]] = p["raw_handle"]
 
-    daily_counts = {}  # {YYYY-MM-DD: count}
-    today = datetime.utcnow().date()
+    tz_delta = timedelta(minutes=int(os.getenv("STREAK_TZ_OFFSET_MINUTES", "330")))
+    today = (datetime.utcnow() + tz_delta).date()
     cutoff = today - timedelta(days=365)
+    daily_counts = {}
+    lc_reported_streak = 0
+    had_error = False
 
-    def add_date(dt_date, count=1):
-        if dt_date >= cutoff:
-            key = dt_date.strftime("%Y-%m-%d")
-            daily_counts[key] = daily_counts.get(key, 0) + count
+    def _merge_dates(src_map):
+        for dt_obj, cnt in (src_map or {}).items():
+            if dt_obj >= cutoff and cnt > 0:
+                k = dt_obj.strftime("%Y-%m-%d")
+                daily_counts[k] = daily_counts.get(k, 0) + int(cnt)
 
-    # 1. LeetCode - submissionCalendar (returns Unix timestamps)
-    lc_handle = handles.get("leetcode")
-    if lc_handle:
-        try:
-            url = "https://leetcode.com/graphql"
-            query = """
-            query userCalendar($username: String!) {
-              matchedUser(username: $username) {
-                submissionCalendar
-              }
-            }
-            """
-            payload = json.dumps({"query": query, "variables": {"username": lc_handle}}).encode("utf-8")
-            req = urllib.request.Request(
-                url, data=payload,
-                headers={"Content-Type": "application/json",
-                         "User-Agent": "Mozilla/5.0",
-                         "Referer": f"https://leetcode.com/{lc_handle}/"}
-            )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                res = json.loads(resp.read().decode())
-                cal_str = (res.get("data", {}).get("matchedUser") or {}).get("submissionCalendar", "{}")
-                cal = json.loads(cal_str) if isinstance(cal_str, str) else {}
-                for ts_str, cnt in cal.items():
-                    try:
-                        dt = datetime.utcfromtimestamp(int(ts_str)).date()
-                        add_date(dt, int(cnt))
-                    except Exception:
-                        pass
-        except Exception as e:
-            print(f"Streak calendar LeetCode fetch note: {e}")
+    if any(k in handles for k in ("leetcode", "github", "codeforces")):
+        from concurrent.futures import ThreadPoolExecutor
+        tasks = {}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            if handles.get("leetcode"):
+                tasks["lc"] = pool.submit(_fetch_lc_streak_calendar, handles["leetcode"])
+            if handles.get("github"):
+                tasks["gh"] = pool.submit(_fetch_github_streak_calendar, handles["github"])
+            if handles.get("codeforces"):
+                tasks["cf"] = pool.submit(_fetch_codeforces_streak_calendar, handles["codeforces"])
 
-    # 2. GitHub - contributions via scraping or GraphQL
-    gh_handle = handles.get("github")
-    if gh_handle:
-        try:
-            # Use GitHub's contribution calendar endpoint
-            url = f"https://github.com/users/{gh_handle}/contributions"
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                html = resp.read().decode("utf-8", errors="replace")
-            import re
-            # Parse <td ... data-date="YYYY-MM-DD" data-count="N" ...>
-            for m in re.finditer(r'data-date="(\d{4}-\d{2}-\d{2})"[^>]*data-count="(\d+)"', html):
-                try:
-                    dt = datetime.strptime(m.group(1), "%Y-%m-%d").date()
-                    cnt = int(m.group(2))
-                    if cnt > 0:
-                        add_date(dt, cnt)
-                except Exception:
-                    pass
-        except Exception as e:
-            print(f"Streak calendar GitHub fetch note: {e}")
+        if "lc" in tasks:
+            d_lc, lc_rep, err = tasks["lc"].result()
+            _merge_dates(d_lc)
+            lc_reported_streak = max(lc_reported_streak, lc_rep)
+            had_error = had_error or err
+        if "gh" in tasks:
+            d_gh, err = tasks["gh"].result()
+            _merge_dates(d_gh)
+            had_error = had_error or err
+        if "cf" in tasks:
+            d_cf, err = tasks["cf"].result()
+            _merge_dates(d_cf)
+            had_error = had_error or err
 
-    # 3. Codeforces - submission timestamps
-    cf_handle = handles.get("codeforces")
-    if cf_handle:
-        try:
-            url = f"https://codeforces.com/api/user.status?handle={cf_handle}&from=1&count=500"
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                data = json.loads(resp.read().decode())
-            if data.get("status") == "OK":
-                for sub in data.get("result", []):
-                    if sub.get("verdict") == "OK":
-                        try:
-                            dt = datetime.utcfromtimestamp(sub["creationTimeSeconds"]).date()
-                            add_date(dt, 1)
-                        except Exception:
-                            pass
-        except Exception as e:
-            print(f"Streak calendar Codeforces fetch note: {e}")
-
-    # 4. GFG - we don't have submission dates from GFG public API; skip
-    # 5. CodeChef - we don't have daily dates from current scraper; skip
-
-    # Build active streak count
-    # If today has activity, start from today.
-    # If today has 0 activity yet, check yesterday so active streak isn't lost mid-day.
+    # Compute current consecutive active days across connected platforms (preserving mid-day yesterday continuity)
     streak = 0
     check = today
     if daily_counts.get(today.strftime("%Y-%m-%d"), 0) == 0:
         yesterday = today - timedelta(days=1)
         if daily_counts.get(yesterday.strftime("%Y-%m-%d"), 0) > 0:
             check = yesterday
+    while daily_counts.get(check.strftime("%Y-%m-%d"), 0) > 0:
+        streak += 1
+        check -= timedelta(days=1)
 
-    while True:
-        k = check.strftime("%Y-%m-%d")
-        if daily_counts.get(k, 0) > 0:
-            streak += 1
-            check -= timedelta(days=1)
-        else:
-            break
+    streak = max(streak, lc_reported_streak)
+
+    # Longest streak inside the 365-day window
+    longest_streak = streak
+    if daily_counts:
+        sorted_days = sorted(datetime.strptime(k, "%Y-%m-%d").date() for k, v in daily_counts.items() if v > 0)
+        run = 0
+        prev_d = None
+        for d in sorted_days:
+            run = (run + 1) if (prev_d is not None and (d - prev_d).days == 1) else 1
+            if run > longest_streak:
+                longest_streak = run
+            prev_d = d
 
     total = sum(daily_counts.values())
+    active_days = sum(1 for v in daily_counts.values() if v > 0)
+
+    # Preserve last persisted streak if external APIs temporarily failed with 0 data
+    db_row = db_query("SELECT streak_days FROM users WHERE id = %s LIMIT 1", (int(user_id),), fetchone=True) or {}
+    stored_streak = int(db_row.get("streak_days") or 0)
+    if had_error and total == 0 and streak == 0 and stored_streak > 0 and handles:
+        streak = stored_streak
+    elif streak != stored_streak:
+        db_query("UPDATE users SET streak_days = %s WHERE id = %s", (streak, int(user_id)), commit=True)
+        cache_delete("leaderboard:top50")
+
     resp_payload = {
         "success": True,
         "daily": daily_counts,
         "streak": streak,
-        "total": total
+        "longest_streak": longest_streak,
+        "active_days": active_days,
+        "total": total,
     }
-    cache_set(f"streak_cal:{user_id}", resp_payload, ttl_seconds=900)
-    return jsonify(resp_payload)
+    cache_set(cal_cache_key, resp_payload, ttl_seconds=900)
+    return resp_payload
+
+
+def get_user_streak_days(user_id, user_profiles=None):
+    """Return the user's real active coding streak count."""
+    data = compute_user_streak_data(user_id, user_profiles=user_profiles)
+    return int(data.get("streak") or 0)
+
+
+@app.route("/api/streak-calendar")
+@login_required
+def api_streak_calendar():
+    """Return real daily submission counts from connected platforms with 15-min cache."""
+    user_id = session.get("user_id", 1)
+    force = request.args.get("refresh") == "1"
+    return jsonify(compute_user_streak_data(user_id, force_refresh=force))
 
 
 @app.route("/api/sync-stats", methods=["POST"])
